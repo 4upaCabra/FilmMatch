@@ -17,8 +17,9 @@
 ---
 
 <div align="center">
-  <img src="screen/filmach1.webp" height="600" alt="FilmMatch интерфейс 1" />
-  <img src="screen/filmach2.webp" height="600" alt="FilmMatch интерфейс 2" />
+  <img src="screen/filmach3.webp" height="540" alt="FilmMatch вход по ПИН-коду" />
+  <img src="screen/filmach1.webp" height="540" alt="FilmMatch выбор фильма и фильтры" />
+  <img src="screen/filmach2.webp" height="540" alt="FilmMatch уведомление о матче" />
 </div>
 
 ---
