@@ -151,7 +151,6 @@ FRONTEND_URL=http://localhost:3000
 ## 🤝 Контрибьюторы
 
 - **[@4upaCabra](https://github.com/4upaCabra)** — автор идеи и основной разработчик
-- **Antigravity (Google DeepMind)** — аудит кода, исправление ошибок и оптимизация конфигурации
 
 ---
 
