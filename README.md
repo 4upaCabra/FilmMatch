@@ -148,10 +148,6 @@ FRONTEND_URL=http://localhost:3000
 - ✅ CORS ограничен до `FRONTEND_URL`
 - ✅ SSL проверка для TMDB API
 
-## 🤝 Контрибьюторы
-
-- **[@4upaCabra](https://github.com/4upaCabra)** — автор идеи и основной разработчик
-
 ---
 
 <div align="center">
