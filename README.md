@@ -27,6 +27,9 @@
 ## 🚀 Быстрый старт
 
 ```bash
+# Создайте .env и укажите JWT_SECRET (>= 32 символов) и ключ TMDB
+cp .env.example .env
+
 # Запуск через скрипт (рекомендуется)
 ./start.sh
 
@@ -85,7 +88,8 @@ DATABASE_URL=postgresql://user:SecurePass2024@db:5432/movie_matcher
 # TMDB API (получите на https://www.themoviedb.org/settings/api)
 TMDB_API_KEY=your_api_key_here
 TMDB_BEARER_TOKEN=your_bearer_token_here
-TMDB_PROXY_URL=  # Оставьте пустым или укажите прокси
+# Оставьте пустым или укажите прокси для TMDB
+TMDB_PROXY_URL=
 
 # JWT Secret (обязательно >= 32 символов, например: openssl rand -hex 32)
 JWT_SECRET=replace-with-random-64-char-hex-secret-from-openssl-rand-hex-32
@@ -100,6 +104,7 @@ FRONTEND_URL=http://localhost:3000
 
 | Метод | Эндпоинт | Описание |
 |:-----:|:---------|:---------|
+| `GET` | `/health` | Проверка доступности API |
 | `POST` | `/rooms` | Создать комнату с ПИН-кодом и получить JWT токен |
 | `POST` | `/rooms/join` | Войти в комнату по ПИН-коду |
 | `GET` | `/movies/next` | Следующий фильм для оценки |
