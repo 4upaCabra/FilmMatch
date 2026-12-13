@@ -7,7 +7,7 @@
 Веб-приложение для парного выбора фильмов: оценивайте фильмы (лайк или дизлайк), получайте матчи и смотрите вместе.
 
 [![Python](https://img.shields.io/badge/Python-3.11-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.104-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![React](https://img.shields.io/badge/React-18-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![Docker](https://img.shields.io/badge/Docker-✓-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://www.docker.com/)
@@ -30,10 +30,10 @@
 ./start.sh
 
 # Остановка
-docker-compose down
+docker compose down
 
 # Остановка с очисткой данных
-docker-compose down -v
+docker compose down -v
 ```
 
 > **💡 Доступ к приложению:**
@@ -86,8 +86,8 @@ TMDB_API_KEY=your_api_key_here
 TMDB_BEARER_TOKEN=your_bearer_token_here
 TMDB_PROXY_URL=  # Оставьте пустым или укажите прокси
 
-# JWT Secret (смените на случайную строку!)
-JWT_SECRET=your-secret-key-change-in-production
+# JWT Secret (обязательно >= 32 символов, например: openssl rand -hex 32)
+JWT_SECRET=replace-with-random-64-char-hex-secret-from-openssl-rand-hex-32
 
 # Frontend URL (для CORS)
 FRONTEND_URL=http://localhost:3000
@@ -117,29 +117,30 @@ FRONTEND_URL=http://localhost:3000
 | Команда | Описание |
 |---------|----------|
 | `./start.sh` | Запуск приложения |
-| `docker-compose down -v && ./start.sh` | Пересоздать БД и запустить |
-| `curl -X POST http://localhost:8001/movies/discover` | Добавить фильмы вручную |
-| `docker-compose logs -f backend` | Логи backend |
-| `docker-compose logs -f frontend` | Логи frontend |
-| `curl http://localhost:8001/users/active` | Проверка API |
+| `docker compose down -v && ./start.sh` | Пересоздать БД и запустить |
+| `curl -X POST -H "Authorization: Bearer <TOKEN>" http://localhost:8001/movies/discover` | Добавить фильмы вручную |
+| `docker compose logs -f backend` | Логи backend |
+| `docker compose logs -f frontend` | Логи frontend |
+| `curl http://localhost:8001/health` | Проверка API |
 
 ## ✨ Особенности
 
 | Функция | Описание |
 |---------|----------|
 | 🔐 **Комнаты с ПИН-кодом и JWT** | Вход по ПИН-коду, изоляция участников, фильтров и матчей |
-| 💕 **Матчинг** | Уведомление при взаимном лайке |
-| 🎭 **Фильтры** | По новизне и жанрам |
-| ⚡ **Ленивая загрузка** | Автоподгрузка фильмов из TMDB при нехватке |
-| 👥 **Управление сессиями** | Список активных пользователей с возможностью завершения |
+| 💕 **Матчинг** | Уведомления о взаимном лайке на всех аккаунтах в комнате |
+| 🎭 **Совместные фильтры** | Минимум по свежести, приоритет пересечения жанров и лайков партнёра |
+| ⚡ **Ленивая загрузка** | Автоподгрузка фильмов из TMDB с учётом фильтров и пагинации |
+| 👥 **Управление сессией** | Счётчик участников в комнате и автоудаление пустых комнат |
 
 ## 🔒 Безопасность
 
 - ✅ Секреты вынесены в `.env` (не в репозитории)
-- ✅ JWT токены для аутентификации
+- ✅ Обязательный `JWT_SECRET` (минимум 32 символа) и проверка JWT на всех приватных эндпоинтах
+- ✅ ПИН-коды комнат хэшируются (`PBKDF2-HMAC-SHA256`) с защитой от перебора (`429`)
+- ✅ Порты БД (`5432`) и API (`8001`) привязаны только к `127.0.0.1`
 - ✅ CORS ограничен до `FRONTEND_URL`
 - ✅ SSL проверка для TMDB API
-- ✅ Пароль БД без спецсимволов (для совместимости)
 
 ## 🤝 Контрибьюторы
 
