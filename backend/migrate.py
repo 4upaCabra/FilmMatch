@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Скрипт миграции БД — создание таблиц и идемпотентное обновление схемы."""
+import secrets
+
 from dotenv import load_dotenv
 from sqlalchemy import text
 
 load_dotenv()
 
+from app.auth import hash_pin
 from app.database import Base, engine
 from app import models  # noqa: F401
 
@@ -17,6 +20,46 @@ def run_migrations() -> None:
         # Идемпотентное обновление существующих томов PostgreSQL
         conn.execute(text("ALTER TABLE movies ADD COLUMN IF NOT EXISTS description TEXT;"))
         conn.execute(text("ALTER TABLE movies ADD COLUMN IF NOT EXISTS tmdb_id INTEGER;"))
+        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS filter_max_age INTEGER;"))
+        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS filter_genres VARCHAR[];"))
+        conn.execute(
+            text(
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS room_id INTEGER "
+                "REFERENCES rooms(id) ON DELETE CASCADE;"
+            )
+        )
+
+        null_room_count = conn.execute(
+            text("SELECT COUNT(*) FROM users WHERE room_id IS NULL;")
+        ).scalar_one()
+        if null_room_count > 0:
+            legacy_hash = hash_pin(secrets.token_hex(8))
+            conn.execute(
+                text(
+                    "INSERT INTO rooms (code, pin_hash) VALUES ('LEGACY', :pin_hash) "
+                    "ON CONFLICT (code) DO NOTHING;"
+                ),
+                {"pin_hash": legacy_hash},
+            )
+            legacy_room_id = conn.execute(
+                text("SELECT id FROM rooms WHERE code = 'LEGACY';")
+            ).scalar_one()
+            conn.execute(
+                text("UPDATE users SET room_id = :rid WHERE room_id IS NULL;"),
+                {"rid": legacy_room_id},
+            )
+
+        conn.execute(text("ALTER TABLE users ALTER COLUMN room_id SET NOT NULL;"))
+        conn.execute(text("ALTER TABLE users DROP CONSTRAINT IF EXISTS users_username_key;"))
+        conn.execute(text("DROP INDEX IF EXISTS ix_users_username;"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_users_room_id ON users (room_id);"))
+        conn.execute(
+            text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_room_username ON users (room_id, username);")
+        )
+        conn.execute(text("ALTER TABLE rooms ADD COLUMN IF NOT EXISTS pin_lookup VARCHAR(64);"))
+        conn.execute(
+            text("CREATE UNIQUE INDEX IF NOT EXISTS ix_rooms_pin_lookup ON rooms (pin_lookup) WHERE pin_lookup IS NOT NULL;")
+        )
         conn.execute(
             text("CREATE UNIQUE INDEX IF NOT EXISTS ix_movies_tmdb_id ON movies (tmdb_id) WHERE tmdb_id IS NOT NULL;")
         )

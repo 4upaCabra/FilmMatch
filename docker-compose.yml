@@ -4,7 +4,7 @@ services:
     container_name: movie_matcher_db
     restart: always
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -20,11 +20,15 @@ services:
       - app_network
 
   backend:
-    build: ./backend
+    build:
+      context: ./backend
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+        PIP_TRUSTED_HOST: ${PIP_TRUSTED_HOST:-pypi.org}
     container_name: movie_matcher_api
     restart: always
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
     environment:
       DATABASE_URL: ${DATABASE_URL}
       TMDB_API_KEY: ${TMDB_API_KEY}
@@ -37,9 +41,6 @@ services:
         condition: service_healthy
     volumes:
       - ./backend:/app
-    dns:
-      - ${DNS1:-8.8.8.8}
-      - ${DNS2:-1.1.1.1}
     networks:
       app_network:
         aliases:

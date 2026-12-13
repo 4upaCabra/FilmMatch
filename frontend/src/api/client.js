@@ -17,7 +17,7 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401 && !error.config?.url?.includes('/login')) {
+    if (error.response?.status === 401 && !error.config?.url?.startsWith('/rooms')) {
       localStorage.removeItem('token');
       localStorage.removeItem('movie_matcher_user');
       window.dispatchEvent(new Event('auth:unauthorized'));
@@ -26,22 +26,27 @@ api.interceptors.response.use(
   }
 );
 
-export const registerUser = async (username) => {
-  const response = await api.post('/register', { username });
+export const createRoom = async (username, pin) => {
+  const response = await api.post('/rooms', { username, pin });
   return response.data;
 };
 
-export const loginUser = async (username) => {
-  const response = await api.post('/login', { username });
+export const joinRoom = async (pin, username) => {
+  const response = await api.post('/rooms/join', {
+    pin,
+    username,
+  });
   return response.data;
 };
 
 export const getNextMovie = async (maxAge, genre) => {
+  const params = {};
+  if (maxAge != null) params.max_age = maxAge;
+  if (Array.isArray(genre) ? genre.length > 0 : genre != null) {
+    params.genre = genre;
+  }
   const response = await api.get('/movies/next', {
-    params: {
-      max_age: maxAge,
-      genre,
-    },
+    params,
     paramsSerializer: {
       indexes: null,
     },
@@ -53,6 +58,24 @@ export const swipeMovie = async (movieId, isLiked) => {
   const response = await api.post('/swipe', {
     movie_id: movieId,
     is_liked: isLiked,
+  });
+  return response.data;
+};
+
+export const getMatches = async () => {
+  const response = await api.get('/matches');
+  return response.data;
+};
+
+export const getFilters = async () => {
+  const response = await api.get('/filters');
+  return response.data;
+};
+
+export const updateMyFilters = async (maxAge, genres) => {
+  const response = await api.put('/users/me/filters', {
+    max_age: maxAge,
+    genres,
   });
   return response.data;
 };
@@ -69,13 +92,26 @@ export const discoverMovies = async (options = {}) => {
   } else {
     if (options.page != null) params.page = options.page;
     if (options.pages != null) params.pages = options.pages;
+    const maxAge = options.maxAge ?? options.max_age;
+    if (maxAge != null) params.max_age = maxAge;
+    if (options.genre != null) params.genre = options.genre;
   }
-  const response = await api.post('/movies/discover', null, { params });
+  const response = await api.post('/movies/discover', null, {
+    params,
+    paramsSerializer: {
+      indexes: null,
+    },
+  });
   return response.data;
 };
 
 export const getActiveUsers = async () => {
   const response = await api.get('/users/active');
+  return response.data;
+};
+
+export const deleteCurrentUser = async () => {
+  const response = await api.delete('/users/me');
   return response.data;
 };
 

@@ -1,10 +1,17 @@
 from datetime import datetime
 from typing import List, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class UserBase(BaseModel):
     username: str = Field(min_length=1, max_length=10)
+
+    @field_validator("username", mode="before")
+    @classmethod
+    def strip_username(cls, v: object) -> object:
+        if isinstance(v, str):
+            return v.strip()
+        return v
 
 
 class UserCreate(UserBase):
@@ -13,12 +20,28 @@ class UserCreate(UserBase):
 
 class UserResponse(UserBase):
     id: int
+    room_id: Optional[int] = None
 
     model_config = ConfigDict(from_attributes=True)
 
 
-class UserLogin(BaseModel):
-    username: str = Field(min_length=1, max_length=10)
+class UserLogin(UserBase):
+    pass
+
+
+class RoomCreateRequest(UserBase):
+    pin: str = Field(min_length=4, max_length=8, pattern=r"^\d{4,8}$")
+
+    @field_validator("pin", mode="before")
+    @classmethod
+    def strip_pin(cls, v: object) -> object:
+        if isinstance(v, str):
+            return v.strip()
+        return v
+
+
+class RoomJoinRequest(RoomCreateRequest):
+    pass
 
 
 class MovieBase(BaseModel):
@@ -57,3 +80,31 @@ class SwipeResponse(BaseModel):
     movie: Optional[MovieResponse] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class MatchResponse(BaseModel):
+    movie: MovieResponse
+    matched_with: List[str] = []
+    matched_at: Optional[datetime] = None
+
+
+class UserFiltersUpdate(BaseModel):
+    max_age: Optional[int] = Field(default=None, ge=1, le=40)
+    genres: List[str] = Field(default_factory=list)
+
+
+class FilterValues(BaseModel):
+    max_age: Optional[int] = None
+    genres: List[str] = Field(default_factory=list)
+
+
+class EffectiveFilterValues(BaseModel):
+    max_age: int
+    genres: List[str] = Field(default_factory=list)
+
+
+class FiltersStateResponse(BaseModel):
+    my: FilterValues
+    effective: EffectiveFilterValues
+    partner_genres: List[str] = Field(default_factory=list)
+    participants: int = 1

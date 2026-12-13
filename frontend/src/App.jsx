@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import SwipeScreen from './components/SwipeScreen';
 import LoginScreen from './components/LoginScreen';
+import { deleteCurrentUser } from './api/client';
 
 function App() {
   const [user, setUser] = useState(null);
@@ -16,7 +17,12 @@ function App() {
     const token = localStorage.getItem('token');
     if (savedUser && token) {
       try {
-        setUser(JSON.parse(savedUser));
+        const parsed = JSON.parse(savedUser);
+        if (parsed?.id && parsed?.room_id && parsed?.room_code) {
+          setUser(parsed);
+        } else {
+          handleLogout();
+        }
       } catch {
         handleLogout();
       }
@@ -31,20 +37,30 @@ function App() {
     localStorage.setItem('movie_matcher_user', JSON.stringify(newUser));
   };
 
+  const handleEndSession = async () => {
+    if (!window.confirm(`Завершить сессию пользователя ${user.username}? Вся история ваших оценок будет удалена.`)) {
+      return;
+    }
+    try {
+      await deleteCurrentUser();
+      localStorage.removeItem(`seen_matches_${user.room_id}_${user.id}`);
+      handleLogout();
+    } catch (err) {
+      console.error('Failed to delete user', err);
+      alert('Не удалось завершить сессию');
+    }
+  };
+
   if (!user) {
     return <LoginScreen onLogin={handleLogin} />;
   }
 
   return (
-    <div className="relative">
-      <SwipeScreen />
-      <button
-        onClick={handleLogout}
-        className="fixed top-4 right-4 z-10 text-gray-500 hover:text-white text-xs underline bg-gray-900/50 p-1 rounded"
-      >
-        Сменить пользователя ({user.username})
-      </button>
-    </div>
+    <SwipeScreen
+      user={user}
+      onLogout={handleLogout}
+      onEndSession={handleEndSession}
+    />
   );
 }
 

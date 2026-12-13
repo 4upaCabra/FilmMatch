@@ -1,33 +1,85 @@
+import logging
 import os
 from typing import Optional
 import httpx
 
-TMDB_BEARER_TOKEN = os.getenv("TMDB_BEARER_TOKEN")
-TMDB_API_KEY = os.getenv("TMDB_API_KEY")
+logger = logging.getLogger(__name__)
+
 TMDB_BASE_URL = "https://api.themoviedb.org/3"
 TMDB_IMAGE_BASE_URL = "https://image.tmdb.org/t/p/w500"
 
+_PLACEHOLDER_VALUES = {"your_bearer_token_here", "your_api_key_here"}
+
 _genre_cache: Optional[dict[int, str]] = None
+_client: Optional[httpx.AsyncClient] = None
+
+
+def _get_bearer_token() -> Optional[str]:
+    token = (os.getenv("TMDB_BEARER_TOKEN") or "").strip()
+    if not token or token in _PLACEHOLDER_VALUES:
+        return None
+    return token
+
+
+def _get_api_key() -> Optional[str]:
+    api_key = (os.getenv("TMDB_API_KEY") or "").strip()
+    if not api_key or api_key in _PLACEHOLDER_VALUES:
+        return None
+    return api_key
+
+
+def _build_client() -> httpx.AsyncClient:
+    headers = {}
+    bearer_token = _get_bearer_token()
+    if bearer_token:
+        headers["Authorization"] = f"Bearer {bearer_token}"
+
+    proxy = (os.getenv("TMDB_PROXY_URL") or "").strip() or None
+
+    return httpx.AsyncClient(
+        base_url=TMDB_BASE_URL,
+        headers=headers,
+        proxy=proxy,
+        timeout=httpx.Timeout(10.0),
+        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+    )
+
+
+async def init_client() -> None:
+    global _client
+    if _client is not None:
+        return
+    if not _get_bearer_token() and not _get_api_key():
+        logger.warning("Neither TMDB_BEARER_TOKEN nor TMDB_API_KEY is configured; TMDB requests will fail.")
+    _client = _build_client()
+
+
+async def close_client() -> None:
+    global _client
+    if _client is not None:
+        await _client.aclose()
+        _client = None
 
 
 async def _fetch_from_tmdb(endpoint: str, params: dict) -> dict:
-    headers = {}
     req_params = dict(params)
-    if TMDB_BEARER_TOKEN:
-        headers["Authorization"] = f"Bearer {TMDB_BEARER_TOKEN}"
-    elif TMDB_API_KEY:
-        req_params["api_key"] = TMDB_API_KEY
-
-    url = f"{TMDB_BASE_URL}{endpoint}"
-    proxy = os.getenv("TMDB_PROXY_URL") or None
+    if not _get_bearer_token():
+        api_key = _get_api_key()
+        if api_key:
+            req_params["api_key"] = api_key
 
     try:
-        async with httpx.AsyncClient(proxy=proxy, timeout=10.0) as client:
-            response = await client.get(url, params=req_params, headers=headers)
+        if _client is not None:
+            response = await _client.get(endpoint, params=req_params)
+            response.raise_for_status()
+            return response.json()
+
+        async with _build_client() as client:
+            response = await client.get(endpoint, params=req_params)
             response.raise_for_status()
             return response.json()
     except Exception as e:
-        print(f"Error fetching from TMDB endpoint {endpoint}: {repr(e)}")
+        logger.warning("Error fetching from TMDB endpoint %s: %r", endpoint, e)
         return {}
 
 
@@ -68,6 +120,28 @@ async def fetch_popular_movies(page: int = 1) -> list:
 
 async def fetch_trending_movies(page: int = 1) -> list:
     data = await _fetch_from_tmdb("/trending/movie/day", {"language": "ru-RU", "page": page})
+    return data.get("results", [])
+
+
+async def fetch_discover_movies(
+    page: int = 1,
+    min_year: Optional[int] = None,
+    genre_ids: Optional[list[int]] = None,
+    genre_mode: str = "or",
+) -> list:
+    params: dict = {
+        "language": "ru-RU",
+        "page": page,
+        "sort_by": "popularity.desc",
+        "include_adult": "false",
+    }
+    if min_year is not None:
+        params["primary_release_date.gte"] = f"{min_year}-01-01"
+    if genre_ids:
+        sep = "," if genre_mode == "and" else "|"
+        params["with_genres"] = sep.join(str(gid) for gid in genre_ids)
+
+    data = await _fetch_from_tmdb("/discover/movie", params)
     return data.get("results", [])
 
 

@@ -1,17 +1,28 @@
-from datetime import datetime, timedelta
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 import os
-import random
 import time
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
-from . import auth, crud, models, schemas
+from . import auth, crud, models, schemas, tmdb
 from .database import get_db
 
-app = FastAPI(title="FilmMatch API")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await tmdb.init_client()
+    try:
+        yield
+    finally:
+        await crud.shutdown_background_tasks()
+        await tmdb.close_client()
+
+
+app = FastAPI(title="FilmMatch API", lifespan=lifespan)
 
 raw_origins = os.getenv("FRONTEND_URL", "http://localhost:3000,http://localhost:5173")
 allowed_origins = [origin.strip() for origin in raw_origins.split(",") if origin.strip()]
@@ -25,7 +36,30 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-_discover_calls: list[float] = []
+_discover_calls: dict[int, list[float]] = {}
+_join_failures: dict[str, list[float]] = {}
+JOIN_MAX_FAILURES = 10
+JOIN_WINDOW_SECONDS = 300.0
+
+
+def _issue_room_token(user: models.User, room: models.Room) -> auth.Token:
+    access_token_expires = timedelta(minutes=auth.ACCESS_TOKEN_EXPIRE_MINUTES)
+    access_token = auth.create_access_token(
+        data={
+            "sub": user.username,
+            "user_id": user.id,
+            "room_id": room.id,
+            "room_code": room.code,
+        },
+        expires_delta=access_token_expires,
+    )
+    return auth.Token(
+        access_token=access_token,
+        user_id=user.id,
+        username=user.username,
+        room_id=room.id,
+        room_code=room.code,
+    )
 
 
 @app.get("/health")
@@ -33,25 +67,60 @@ def health_check():
     return {"status": "ok"}
 
 
-@app.post("/register", response_model=schemas.UserResponse)
-def register_user(user: schemas.UserCreate, db: Session = Depends(get_db)):
-    """Создать или вернуть существующего пользователя."""
-    return crud.get_or_create_user(db, username=user.username)
-
-
-@app.post("/login", response_model=auth.Token)
-def login_user(user: schemas.UserLogin, db: Session = Depends(get_db)):
-    """Получить JWT токен для пользователя."""
-    db_user = crud.get_or_create_user(db, username=user.username)
-    if not db_user:
-        raise HTTPException(status_code=401, detail="User not found")
-
-    access_token_expires = timedelta(minutes=auth.ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = auth.create_access_token(
-        data={"sub": db_user.username, "user_id": db_user.id},
-        expires_delta=access_token_expires,
+@app.post("/rooms", response_model=auth.Token)
+def create_room(payload: schemas.RoomCreateRequest, db: Session = Depends(get_db)):
+    """Создать новую комнату с ПИН-кодом и войти в неё."""
+    pin_lookup = auth.compute_pin_lookup(payload.pin)
+    room = crud.create_room(
+        db,
+        pin_hash=auth.hash_pin(payload.pin),
+        pin_lookup=pin_lookup,
     )
-    return auth.Token(access_token=access_token, user_id=db_user.id)
+    if room is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Комната с таким ПИН-кодом уже существует. Войдите в неё.",
+        )
+    db_user = crud.get_or_create_user(db, room_id=room.id, username=payload.username)
+    return _issue_room_token(db_user, room)
+
+
+@app.post("/rooms/join", response_model=auth.Token)
+def join_room(
+    request: Request,
+    payload: schemas.RoomJoinRequest,
+    db: Session = Depends(get_db),
+):
+    """Войти в существующую комнату по ПИН-коду."""
+    client_ip = request.headers.get("x-real-ip") or (
+        request.client.host if request.client else "unknown"
+    )
+    now = time.time()
+
+    for key in list(_join_failures.keys()):
+        recent = [t for t in _join_failures[key] if now - t < JOIN_WINDOW_SECONDS]
+        if recent:
+            _join_failures[key] = recent
+        else:
+            del _join_failures[key]
+
+    if len(_join_failures.get(client_ip, [])) >= JOIN_MAX_FAILURES:
+        raise HTTPException(
+            status_code=429,
+            detail="Слишком много неверных попыток ПИН-кода. Подождите 5 минут.",
+        )
+
+    pin_lookup = auth.compute_pin_lookup(payload.pin)
+    room = crud.get_room_by_pin_lookup(db, pin_lookup)
+    if not room or not auth.verify_pin(payload.pin, room.pin_hash):
+        failures = _join_failures.get(client_ip, [])
+        failures.append(now)
+        _join_failures[client_ip] = failures
+        raise HTTPException(status_code=404, detail="Комната с таким ПИН-кодом не найдена")
+
+    _join_failures.pop(client_ip, None)
+    db_user = crud.get_or_create_user(db, room_id=room.id, username=payload.username)
+    return _issue_room_token(db_user, room)
 
 
 async def get_current_user(
@@ -67,7 +136,14 @@ async def get_current_user(
     token_data = auth.decode_access_token(token)
     if token_data is None:
         raise credentials_exception
-    user = db.query(models.User).filter(models.User.id == token_data.user_id).first()
+    user = (
+        db.query(models.User)
+        .filter(
+            models.User.id == token_data.user_id,
+            models.User.room_id == token_data.room_id,
+        )
+        .first()
+    )
     if user is None:
         raise credentials_exception
     return user
@@ -75,20 +151,39 @@ async def get_current_user(
 
 @app.get("/movies/next", response_model=schemas.MovieResponse)
 async def get_next_movie(
-    max_age: Optional[int] = None,
+    max_age: Optional[int] = Query(default=None, ge=0, le=150),
     genre: Optional[List[str]] = Query(default=None),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    min_year = None
-    if max_age is not None:
-        min_year = datetime.now().year - max_age
+    filters_state = crud.get_effective_filters(db, current_user.id, current_user.room_id)
+    if max_age is None:
+        target_max_age = filters_state["effective"]["max_age"]
+    elif (
+        db.query(models.User.id)
+        .filter(
+            models.User.room_id == current_user.room_id,
+            models.User.filter_max_age.is_not(None),
+        )
+        .first()
+        is not None
+    ):
+        target_max_age = min(filters_state["effective"]["max_age"], max_age)
+    else:
+        target_max_age = max_age
+
+    target_genres = filters_state["effective"]["genres"] or genre
+    min_year = datetime.now(timezone.utc).year - target_max_age
+    genre_groups = crud.get_active_genre_groups(db, current_user.room_id)
 
     movie = await crud.get_next_movie(
         db,
         user_id=current_user.id,
+        room_id=current_user.room_id,
         min_year=min_year,
-        genre=genre,
+        genre=target_genres,
+        genre_groups=genre_groups,
+        my_genres=filters_state["my"]["genres"],
     )
     if not movie:
         raise HTTPException(status_code=404, detail="No movies left to swipe!")
@@ -97,41 +192,67 @@ async def get_next_movie(
 
 @app.post("/movies/discover")
 async def discover_movies(
-    request: Request,
     page: Optional[int] = Query(default=None, ge=1, le=500),
     pages: int = Query(default=1, ge=1, le=10),
+    max_age: Optional[int] = Query(default=None, ge=0, le=150),
+    genre: Optional[List[str]] = Query(default=None),
     db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
 ):
     """Загрузить новые фильмы из TMDB (одну страницу или пачку страниц за один вызов)."""
-    global _discover_calls
     now = time.time()
-    _discover_calls = [t for t in _discover_calls if now - t < 60]
-    if len(_discover_calls) >= 5:
+    for uid in list(_discover_calls.keys()):
+        recent = [t for t in _discover_calls[uid] if now - t < 60]
+        if recent:
+            _discover_calls[uid] = recent
+        else:
+            del _discover_calls[uid]
+
+    user_calls = _discover_calls.get(current_user.id, [])
+    if len(user_calls) >= 5:
         raise HTTPException(status_code=429, detail="Too many discover requests. Max 5 per minute.")
-    _discover_calls.append(now)
+    user_calls.append(now)
+    _discover_calls[current_user.id] = user_calls
 
-    start_page = page if page is not None else random.randint(1, 20)
-    added = 0
-    for current_page in range(start_page, start_page + pages):
-        added += await crud.populate_discover_movies(db, page=current_page)
+    target_max_age = max_age
+    target_genres = genre
+    if target_max_age is None and target_genres is None:
+        filters_state = crud.get_effective_filters(db, current_user.id, current_user.room_id)
+        target_max_age = filters_state["effective"]["max_age"]
+        target_genres = filters_state["effective"]["genres"] or None
 
+    min_year = None
+    if target_max_age is not None:
+        min_year = datetime.now(timezone.utc).year - target_max_age
+
+    result = await crud.discover_next_pages(
+        db,
+        pages=pages,
+        page=page,
+        min_year=min_year,
+        genres=target_genres,
+    )
     return {
-        "message": f"Added {added} new movies",
-        "start_page": start_page,
-        "pages": pages,
-        "added": added,
+        "message": f"Added {result['added']} new movies",
+        **result,
     }
 
 
 @app.get("/users/active", response_model=List[schemas.UserResponse])
-def get_active_users(db: Session = Depends(get_db)):
-    return crud.get_active_users(db)
+def get_active_users(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    return crud.get_active_users(db, current_user.room_id)
 
 
-@app.delete("/users/{user_id}")
-def delete_user(user_id: int, db: Session = Depends(get_db)):
-    """Удалить пользователя и все его данные (завершить сессию)."""
-    crud.delete_user(db, user_id)
+@app.delete("/users/me")
+def delete_my_account(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Удалить текущего пользователя и все его данные (завершить сессию)."""
+    crud.delete_user(db, current_user.id)
     return {"message": "User deleted"}
 
 
@@ -140,9 +261,22 @@ def clear_my_swipes(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    """Очистить свайпы текущего пользователя."""
+    """Очистить оценки текущего пользователя."""
     crud.clear_user_swipes(db, current_user.id)
     return {"message": "Swipe history cleared"}
+
+
+@app.delete("/users/{user_id}")
+def delete_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Удалить пользователя и все его данные (только свою учётную запись)."""
+    if user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="You can only delete your own account")
+    crud.delete_user(db, user_id)
+    return {"message": "User deleted"}
 
 
 @app.post("/swipe", response_model=schemas.SwipeResponse)
@@ -151,10 +285,47 @@ def create_swipe(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    """Создать свайп от имени текущего пользователя."""
+    """Создать оценку фильма от имени текущего пользователя."""
     swipe_data = {
         "user_id": current_user.id,
         "movie_id": swipe.movie_id,
         "is_liked": swipe.is_liked,
     }
-    return crud.create_swipe(db, swipe_data=swipe_data)
+    result = crud.create_swipe(db, swipe_data=swipe_data, room_id=current_user.room_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Movie not found")
+    return result
+
+
+@app.get("/matches", response_model=List[schemas.MatchResponse])
+def get_my_matches(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Получить все фильмы с взаимными лайками текущего пользователя в его комнате."""
+    return crud.get_user_matches(db, current_user.id, current_user.room_id)
+
+
+@app.get("/filters", response_model=schemas.FiltersStateResponse)
+def get_filters(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Получить свои и объединённые эффективные фильтры участников комнаты."""
+    return crud.get_effective_filters(db, current_user.id, current_user.room_id)
+
+
+@app.put("/users/me/filters", response_model=schemas.FiltersStateResponse)
+def update_my_filters(
+    filters: schemas.UserFiltersUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Сохранить фильтры текущего пользователя и вернуть объединённое состояние комнаты."""
+    return crud.update_user_filters(
+        db,
+        current_user.id,
+        current_user.room_id,
+        max_age=filters.max_age,
+        genres=filters.genres,
+    )

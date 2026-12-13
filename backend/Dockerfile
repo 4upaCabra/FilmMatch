@@ -9,7 +9,9 @@ ARG PIP_TIMEOUT=120
 COPY requirements.txt .
 RUN pip install \
     --no-cache-dir \
-    --timeout=120 \
+    --index-url="${PIP_INDEX_URL}" \
+    --trusted-host="${PIP_TRUSTED_HOST}" \
+    --timeout="${PIP_TIMEOUT}" \
     --retries=5 \
     -r requirements.txt
 
