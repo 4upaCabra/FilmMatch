@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import SwipeScreen from './components/SwipeScreen';
 import LoginScreen from './components/LoginScreen';
 import { deleteCurrentUser } from './api/client';
@@ -10,6 +10,7 @@ function App() {
     setUser(null);
     localStorage.removeItem('movie_matcher_user');
     localStorage.removeItem('token');
+    sessionStorage.removeItem('room_pin');
   }, []);
 
   useEffect(() => {

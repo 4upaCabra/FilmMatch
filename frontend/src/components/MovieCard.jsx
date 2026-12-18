@@ -1,82 +1,240 @@
-import React from 'react';
+import { useState, useEffect, useRef } from 'react';
+import {
+  Heart,
+  X,
+  RotateCcw,
+  ExternalLink,
+  Star,
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react';
 
-// Обрезает описание до последнего полного предложения (максимум ~6 строк)
-function truncateDescription(text, maxLines = 6) {
-  if (!text) return '';
+const SWIPE_THRESHOLD = 100;
 
-  // Ограничиваем по символам с учётом maxLines (~40 символов на строку)
-  const maxChars = maxLines * 40;
+export default function MovieCard({
+  movie,
+  onSwipe,
+  onUndo,
+  canUndo = false,
+  disabled = false,
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [dragX, setDragX] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+  const startXRef = useRef(0);
+  const pointerIdRef = useRef(null);
 
-  if (text.length <= maxChars) {
-    return text;
-  }
+  useEffect(() => {
+    setExpanded(false);
+    setDragX(0);
+    setIsDragging(false);
+    pointerIdRef.current = null;
+  }, [movie?.id]);
 
-  // Обрезаем до maxChars и находим последнюю точку
-  const truncated = text.slice(0, maxChars);
-  const lastDotIndex = truncated.lastIndexOf('.');
-
-  if (lastDotIndex > 0) {
-    return truncated.slice(0, lastDotIndex + 1);
-  }
-
-  // Если точек нет, просто обрезаем и добавляем многоточие
-  return truncated + '...';
-}
-
-export default function MovieCard({ movie, onSwipe }) {
   if (!movie) return null;
 
-  const description = truncateDescription(movie.description);
+  const description = movie.description || '';
+  const isLongDescription = description.length > 180;
+  const tmdbUrl = movie.tmdb_id
+    ? `https://www.themoviedb.org/movie/${movie.tmdb_id}`
+    : null;
+  const kpQuery = movie.year ? `${movie.title} ${movie.year}` : movie.title;
+  const kinopoiskUrl = `https://www.kinopoisk.ru/index.php?kp_query=${encodeURIComponent(kpQuery)}`;
+
+  const handlePointerDown = (e) => {
+    if (disabled) return;
+    if (e.target.closest('button, a')) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+
+    pointerIdRef.current = e.pointerId;
+    startXRef.current = e.clientX;
+    setIsDragging(true);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const handlePointerMove = (e) => {
+    if (!isDragging || pointerIdRef.current !== e.pointerId) return;
+    setDragX(e.clientX - startXRef.current);
+  };
+
+  const finishDrag = (e) => {
+    if (!isDragging || pointerIdRef.current !== e.pointerId) return;
+    const finalX = e.clientX - startXRef.current;
+    setIsDragging(false);
+    pointerIdRef.current = null;
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+
+    if (Math.abs(finalX) >= SWIPE_THRESHOLD && !disabled) {
+      setDragX(0);
+      onSwipe(finalX > 0);
+    } else {
+      setDragX(0);
+    }
+  };
+
+  const likeOpacity = dragX > 15 ? Math.min(1, dragX / SWIPE_THRESHOLD) : 0;
+  const skipOpacity = dragX < -15 ? Math.min(1, Math.abs(dragX) / SWIPE_THRESHOLD) : 0;
 
   return (
-    <div className="bg-gray-800 rounded-2xl shadow-2xl overflow-hidden max-w-sm w-full relative">
-      <div className="w-full aspect-[3/4] max-h-[450px] bg-gray-900/60 flex items-center justify-center overflow-hidden">
+    <div
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={finishDrag}
+      onPointerCancel={finishDrag}
+      style={{
+        transform: `translateX(${dragX}px) rotate(${dragX * 0.04}deg)`,
+        transition: isDragging ? 'none' : 'transform 200ms ease-out',
+      }}
+      className="bg-gray-800 rounded-2xl shadow-2xl overflow-hidden max-w-sm w-full relative border border-gray-700/70 select-none touch-pan-y cursor-grab active:cursor-grabbing"
+    >
+      {/* Drag Badges */}
+      {likeOpacity > 0 && (
+        <div
+          style={{ opacity: likeOpacity }}
+          className="absolute top-5 left-5 z-20 px-3 py-1.5 rounded-xl border-2 border-green-400 bg-green-950/80 text-green-300 font-black tracking-wider text-sm -rotate-12 pointer-events-none"
+        >
+          ЛАЙК
+        </div>
+      )}
+      {skipOpacity > 0 && (
+        <div
+          style={{ opacity: skipOpacity }}
+          className="absolute top-5 right-5 z-20 px-3 py-1.5 rounded-xl border-2 border-red-400 bg-red-950/80 text-red-300 font-black tracking-wider text-sm rotate-12 pointer-events-none"
+        >
+          ПРОПУСК
+        </div>
+      )}
+
+      <div className="w-full aspect-[3/4] max-h-[430px] bg-gray-900/60 flex items-center justify-center overflow-hidden">
         {movie.poster_url ? (
-          <img src={movie.poster_url} alt={movie.title} className="w-full h-full object-cover object-top" />
+          <img
+            src={movie.poster_url}
+            alt={movie.title}
+            draggable={false}
+            className="w-full h-full object-cover object-top pointer-events-none"
+          />
         ) : (
-          <span className="text-gray-400 font-medium text-xl text-center px-4">Постер недоступен</span>
+          <span className="text-gray-400 font-medium text-xl text-center px-4">
+            Постер недоступен
+          </span>
         )}
       </div>
+
       <div className="p-4">
         {(movie.rating > 0 || movie.genres?.length > 0) && (
           <div className="flex flex-wrap gap-2">
             {movie.rating != null && movie.rating > 0 && (
-              <span className="bg-yellow-500/20 text-yellow-300 px-3 py-1 rounded-full text-xs font-medium">
-                ⭐ {Number(movie.rating).toFixed(1)}
+              <span className="inline-flex items-center gap-1 bg-yellow-500/20 text-yellow-300 px-3 py-1 rounded-full text-xs font-medium">
+                <Star className="w-3.5 h-3.5 fill-yellow-300 text-yellow-300" />
+                {Number(movie.rating).toFixed(1)}
               </span>
             )}
-            {movie.genres?.slice(0, 3).map(g => (
-              <span key={g} className="bg-purple-500/20 text-purple-300 px-3 py-1 rounded-full text-xs font-medium">
+            {movie.genres?.slice(0, 3).map((g) => (
+              <span
+                key={g}
+                className="bg-purple-500/20 text-purple-300 px-3 py-1 rounded-full text-xs font-medium"
+              >
                 {g}
               </span>
             ))}
           </div>
         )}
 
-        <div className="flex items-center justify-between gap-3 pt-3 mt-3 border-t border-gray-700">
-          <button
-            onClick={() => onSwipe(false)}
-            className="shrink-0 p-3.5 rounded-full bg-red-500/10 text-red-500 hover:bg-red-500 hover:text-white transition-all transform hover:scale-110 shadow-[0_0_15px_rgba(239,68,68,0.2)] hover:shadow-[0_0_25px_rgba(239,68,68,0.5)]"
-          >
-            <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>
-          </button>
-          <div className="text-center min-w-0">
-            <h2 className="text-lg leading-tight font-bold bg-clip-text text-transparent bg-gradient-to-r from-purple-400 to-pink-600">
-              {movie.title}
-            </h2>
-            <p className="text-gray-400 text-sm">{movie.year ? movie.year : 'Год неизвестен'}</p>
-          </div>
-          <button
-            onClick={() => onSwipe(true)}
-            className="shrink-0 p-3.5 rounded-full bg-green-500/10 text-green-500 hover:bg-green-500 hover:text-white transition-all transform hover:scale-110 shadow-[0_0_15px_rgba(34,197,94,0.2)] hover:shadow-[0_0_25px_rgba(34,197,94,0.5)]"
-          >
-            <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z"></path></svg>
-          </button>
+        <div className="text-center mt-3 pt-3 border-t border-gray-700">
+          <h2 className="text-xl leading-tight font-bold bg-clip-text text-transparent bg-gradient-to-r from-purple-400 to-pink-600">
+            {movie.title}
+          </h2>
+          <p className="text-gray-400 text-sm mt-0.5">
+            {movie.year ? movie.year : 'Год неизвестен'}
+          </p>
         </div>
 
         {description && (
-          <p className="text-gray-300 mt-3 text-sm">{description}</p>
+          <div className="mt-3">
+            <p
+              className={`text-gray-300 text-sm leading-relaxed ${
+                expanded ? '' : 'line-clamp-4'
+              }`}
+            >
+              {description}
+            </p>
+            {isLongDescription && (
+              <button
+                type="button"
+                onClick={() => setExpanded((prev) => !prev)}
+                className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-purple-400 hover:text-purple-300 transition-colors"
+              >
+                {expanded ? (
+                  <>
+                    Свернуть <ChevronUp className="w-3.5 h-3.5" />
+                  </>
+                ) : (
+                  <>
+                    Подробнее <ChevronDown className="w-3.5 h-3.5" />
+                  </>
+                )}
+              </button>
+            )}
+          </div>
         )}
+
+        <div className="flex items-center justify-center gap-4 mt-4 pt-3 border-t border-gray-700/70">
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onSwipe(false)}
+            aria-label="Пропустить фильм"
+            title="Пропустить (←)"
+            className="p-3.5 rounded-full bg-red-500/10 text-red-500 hover:bg-red-500 hover:text-white transition-all transform hover:scale-110 active:scale-95 shadow-[0_0_15px_rgba(239,68,68,0.2)] hover:shadow-[0_0_25px_rgba(239,68,68,0.5)] disabled:opacity-40 disabled:pointer-events-none"
+          >
+            <X className="w-7 h-7" />
+          </button>
+
+          <button
+            type="button"
+            disabled={disabled || !canUndo}
+            onClick={onUndo}
+            aria-label="Отменить последний свайп"
+            title="Отменить последний свайп"
+            className="p-3 rounded-full bg-gray-700/60 text-gray-300 hover:bg-gray-600 hover:text-white transition-all transform hover:scale-105 active:scale-95 disabled:opacity-30 disabled:pointer-events-none"
+          >
+            <RotateCcw className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onSwipe(true)}
+            aria-label="Лайкнуть фильм"
+            title="Лайк (→)"
+            className="p-3.5 rounded-full bg-green-500/10 text-green-500 hover:bg-green-500 hover:text-white transition-all transform hover:scale-110 active:scale-95 shadow-[0_0_15px_rgba(34,197,94,0.2)] hover:shadow-[0_0_25px_rgba(34,197,94,0.5)] disabled:opacity-40 disabled:pointer-events-none"
+          >
+            <Heart className="w-7 h-7" />
+          </button>
+        </div>
+
+        <div className="flex items-center justify-center gap-4 mt-3 text-xs text-gray-400">
+          {tmdbUrl && (
+            <a
+              href={tmdbUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 hover:text-purple-300 transition-colors"
+            >
+              TMDB <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
+          <a
+            href={kinopoiskUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 hover:text-purple-300 transition-colors"
+          >
+            Кинопоиск <ExternalLink className="w-3 h-3" />
+          </a>
+        </div>
       </div>
     </div>
   );

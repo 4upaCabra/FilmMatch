@@ -22,6 +22,26 @@ def run_migrations() -> None:
         conn.execute(text("ALTER TABLE movies ADD COLUMN IF NOT EXISTS tmdb_id INTEGER;"))
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS filter_max_age INTEGER;"))
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS filter_genres VARCHAR[];"))
+        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS filter_min_rating DOUBLE PRECISION;"))
+        conn.execute(
+            text(
+                """
+                DO $$
+                BEGIN
+                    IF EXISTS (
+                        SELECT 1 FROM information_schema.columns
+                        WHERE table_name = 'swipes'
+                          AND column_name = 'created_at'
+                          AND data_type = 'timestamp without time zone'
+                    ) THEN
+                        ALTER TABLE swipes
+                            ALTER COLUMN created_at TYPE TIMESTAMPTZ
+                            USING created_at AT TIME ZONE 'UTC';
+                    END IF;
+                END $$;
+                """
+            )
+        )
         conn.execute(
             text(
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS room_id INTEGER "

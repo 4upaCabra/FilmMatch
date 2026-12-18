@@ -14,19 +14,11 @@ class UserBase(BaseModel):
         return v
 
 
-class UserCreate(UserBase):
-    pass
-
-
 class UserResponse(UserBase):
     id: int
     room_id: Optional[int] = None
 
     model_config = ConfigDict(from_attributes=True)
-
-
-class UserLogin(UserBase):
-    pass
 
 
 class RoomCreateRequest(UserBase):
@@ -53,10 +45,6 @@ class MovieBase(BaseModel):
     rating: Optional[float] = None
     poster_url: Optional[str] = None
     description: Optional[str] = None
-
-
-class MovieCreate(MovieBase):
-    pass
 
 
 class MovieResponse(MovieBase):
@@ -91,16 +79,19 @@ class MatchResponse(BaseModel):
 class UserFiltersUpdate(BaseModel):
     max_age: Optional[int] = Field(default=None, ge=1, le=40)
     genres: List[str] = Field(default_factory=list)
+    min_rating: Optional[float] = Field(default=None, ge=0.0, le=10.0)
 
 
 class FilterValues(BaseModel):
     max_age: Optional[int] = None
     genres: List[str] = Field(default_factory=list)
+    min_rating: Optional[float] = None
 
 
 class EffectiveFilterValues(BaseModel):
     max_age: int
     genres: List[str] = Field(default_factory=list)
+    min_rating: Optional[float] = None
 
 
 class FiltersStateResponse(BaseModel):
@@ -108,3 +99,14 @@ class FiltersStateResponse(BaseModel):
     effective: EffectiveFilterValues
     partner_genres: List[str] = Field(default_factory=list)
     participants: int = 1
+
+
+class UndoSwipeResponse(BaseModel):
+    movie: MovieResponse
+    was_liked: bool
+
+
+class RoomStateResponse(BaseModel):
+    matches: List[MatchResponse]
+    filters: FiltersStateResponse
+    users: List[UserResponse]

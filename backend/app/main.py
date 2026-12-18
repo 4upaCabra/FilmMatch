@@ -2,13 +2,12 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 import os
-import time
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
-from . import auth, crud, models, schemas, tmdb
+from . import auth, crud, models, rate_limit, schemas, tmdb
 from .database import get_db
 
 
@@ -36,10 +35,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-_discover_calls: dict[int, list[float]] = {}
-_join_failures: dict[str, list[float]] = {}
-JOIN_MAX_FAILURES = 10
-JOIN_WINDOW_SECONDS = 300.0
+pin_attempt_limiter = rate_limit.SlidingWindowLimiter(max_attempts=10, window_seconds=300.0)
+room_create_limiter = rate_limit.SlidingWindowLimiter(max_attempts=10, window_seconds=300.0)
+discover_limiter = rate_limit.SlidingWindowLimiter(max_attempts=5, window_seconds=60.0)
 
 
 def _issue_room_token(user: models.User, room: models.Room) -> auth.Token:
@@ -68,8 +66,24 @@ def health_check():
 
 
 @app.post("/rooms", response_model=auth.Token)
-def create_room(payload: schemas.RoomCreateRequest, db: Session = Depends(get_db)):
+def create_room(
+    request: Request,
+    payload: schemas.RoomCreateRequest,
+    db: Session = Depends(get_db),
+):
     """Создать новую комнату с ПИН-кодом и войти в неё."""
+    client_ip = rate_limit.get_client_ip(request)
+    if pin_attempt_limiter.is_limited(client_ip):
+        raise HTTPException(
+            status_code=429,
+            detail="Слишком много попыток проверки ПИН-кода. Подождите 5 минут.",
+        )
+    if room_create_limiter.is_limited(client_ip):
+        raise HTTPException(
+            status_code=429,
+            detail="Слишком много попыток создания комнаты. Подождите 5 минут.",
+        )
+
     pin_lookup = auth.compute_pin_lookup(payload.pin)
     room = crud.create_room(
         db,
@@ -77,10 +91,13 @@ def create_room(payload: schemas.RoomCreateRequest, db: Session = Depends(get_db
         pin_lookup=pin_lookup,
     )
     if room is None:
+        pin_attempt_limiter.record(client_ip)
         raise HTTPException(
             status_code=409,
             detail="Комната с таким ПИН-кодом уже существует. Войдите в неё.",
         )
+    room_create_limiter.record(client_ip)
+    pin_attempt_limiter.reset(client_ip)
     db_user = crud.get_or_create_user(db, room_id=room.id, username=payload.username)
     return _issue_room_token(db_user, room)
 
@@ -92,19 +109,8 @@ def join_room(
     db: Session = Depends(get_db),
 ):
     """Войти в существующую комнату по ПИН-коду."""
-    client_ip = request.headers.get("x-real-ip") or (
-        request.client.host if request.client else "unknown"
-    )
-    now = time.time()
-
-    for key in list(_join_failures.keys()):
-        recent = [t for t in _join_failures[key] if now - t < JOIN_WINDOW_SECONDS]
-        if recent:
-            _join_failures[key] = recent
-        else:
-            del _join_failures[key]
-
-    if len(_join_failures.get(client_ip, [])) >= JOIN_MAX_FAILURES:
+    client_ip = rate_limit.get_client_ip(request)
+    if pin_attempt_limiter.is_limited(client_ip):
         raise HTTPException(
             status_code=429,
             detail="Слишком много неверных попыток ПИН-кода. Подождите 5 минут.",
@@ -113,12 +119,10 @@ def join_room(
     pin_lookup = auth.compute_pin_lookup(payload.pin)
     room = crud.get_room_by_pin_lookup(db, pin_lookup)
     if not room or not auth.verify_pin(payload.pin, room.pin_hash):
-        failures = _join_failures.get(client_ip, [])
-        failures.append(now)
-        _join_failures[client_ip] = failures
+        pin_attempt_limiter.record(client_ip)
         raise HTTPException(status_code=404, detail="Комната с таким ПИН-кодом не найдена")
 
-    _join_failures.pop(client_ip, None)
+    pin_attempt_limiter.reset(client_ip)
     db_user = crud.get_or_create_user(db, room_id=room.id, username=payload.username)
     return _issue_room_token(db_user, room)
 
@@ -153,6 +157,7 @@ async def get_current_user(
 async def get_next_movie(
     max_age: Optional[int] = Query(default=None, ge=0, le=150),
     genre: Optional[List[str]] = Query(default=None),
+    min_rating: Optional[float] = Query(default=None, ge=0.0, le=10.0),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
@@ -172,6 +177,12 @@ async def get_next_movie(
     else:
         target_max_age = max_age
 
+    eff_min_rating = filters_state["effective"].get("min_rating")
+    if eff_min_rating is not None and min_rating is not None:
+        target_min_rating = max(eff_min_rating, min_rating)
+    else:
+        target_min_rating = eff_min_rating if eff_min_rating is not None else min_rating
+
     target_genres = filters_state["effective"]["genres"] or genre
     min_year = datetime.now(timezone.utc).year - target_max_age
     genre_groups = crud.get_active_genre_groups(db, current_user.room_id)
@@ -184,6 +195,7 @@ async def get_next_movie(
         genre=target_genres,
         genre_groups=genre_groups,
         my_genres=filters_state["my"]["genres"],
+        min_rating=target_min_rating,
     )
     if not movie:
         raise HTTPException(status_code=404, detail="No movies left to swipe!")
@@ -196,30 +208,24 @@ async def discover_movies(
     pages: int = Query(default=1, ge=1, le=10),
     max_age: Optional[int] = Query(default=None, ge=0, le=150),
     genre: Optional[List[str]] = Query(default=None),
+    min_rating: Optional[float] = Query(default=None, ge=0.0, le=10.0),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
     """Загрузить новые фильмы из TMDB (одну страницу или пачку страниц за один вызов)."""
-    now = time.time()
-    for uid in list(_discover_calls.keys()):
-        recent = [t for t in _discover_calls[uid] if now - t < 60]
-        if recent:
-            _discover_calls[uid] = recent
-        else:
-            del _discover_calls[uid]
-
-    user_calls = _discover_calls.get(current_user.id, [])
-    if len(user_calls) >= 5:
+    rate_key = str(current_user.id)
+    if discover_limiter.is_limited(rate_key):
         raise HTTPException(status_code=429, detail="Too many discover requests. Max 5 per minute.")
-    user_calls.append(now)
-    _discover_calls[current_user.id] = user_calls
+    discover_limiter.record(rate_key)
 
     target_max_age = max_age
     target_genres = genre
-    if target_max_age is None and target_genres is None:
+    target_min_rating = min_rating
+    if target_max_age is None and target_genres is None and target_min_rating is None:
         filters_state = crud.get_effective_filters(db, current_user.id, current_user.room_id)
         target_max_age = filters_state["effective"]["max_age"]
         target_genres = filters_state["effective"]["genres"] or None
+        target_min_rating = filters_state["effective"].get("min_rating")
 
     min_year = None
     if target_max_age is not None:
@@ -231,6 +237,7 @@ async def discover_movies(
         page=page,
         min_year=min_year,
         genres=target_genres,
+        min_rating=target_min_rating,
     )
     return {
         "message": f"Added {result['added']} new movies",
@@ -297,6 +304,18 @@ def create_swipe(
     return result
 
 
+@app.delete("/swipes/last", response_model=schemas.UndoSwipeResponse)
+def undo_last_swipe(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Отменить последний свайп текущего пользователя и вернуть фильм."""
+    result = crud.undo_last_swipe(db, current_user.id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Нет оценок для отмены")
+    return result
+
+
 @app.get("/matches", response_model=List[schemas.MatchResponse])
 def get_my_matches(
     db: Session = Depends(get_db),
@@ -304,6 +323,19 @@ def get_my_matches(
 ):
     """Получить все фильмы с взаимными лайками текущего пользователя в его комнате."""
     return crud.get_user_matches(db, current_user.id, current_user.room_id)
+
+
+@app.get("/room/state", response_model=schemas.RoomStateResponse)
+def get_room_state(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Получить актуальное состояние комнаты: матчи, фильтры и активных участников."""
+    return {
+        "matches": crud.get_user_matches(db, current_user.id, current_user.room_id),
+        "filters": crud.get_effective_filters(db, current_user.id, current_user.room_id),
+        "users": crud.get_active_users(db, current_user.room_id),
+    }
 
 
 @app.get("/filters", response_model=schemas.FiltersStateResponse)
@@ -328,4 +360,5 @@ def update_my_filters(
         current_user.room_id,
         max_age=filters.max_age,
         genres=filters.genres,
+        min_rating=filters.min_rating,
     )

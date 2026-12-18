@@ -128,6 +128,7 @@ async def fetch_discover_movies(
     min_year: Optional[int] = None,
     genre_ids: Optional[list[int]] = None,
     genre_mode: str = "or",
+    min_rating: Optional[float] = None,
 ) -> list:
     params: dict = {
         "language": "ru-RU",
@@ -140,6 +141,9 @@ async def fetch_discover_movies(
     if genre_ids:
         sep = "," if genre_mode == "and" else "|"
         params["with_genres"] = sep.join(str(gid) for gid in genre_ids)
+    if min_rating is not None and min_rating > 0:
+        params["vote_average.gte"] = round(min_rating, 1)
+        params["vote_count.gte"] = 50
 
     data = await _fetch_from_tmdb("/discover/movie", params)
     return data.get("results", [])

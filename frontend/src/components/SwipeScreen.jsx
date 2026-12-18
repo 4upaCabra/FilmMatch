@@ -1,18 +1,19 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { Check, Share2, Users } from 'lucide-react';
 import {
   getNextMovie,
   swipeMovie,
+  undoLastSwipe,
   discoverMovies,
-  getMatches,
-  getFilters,
+  getRoomState,
   updateMyFilters,
+  clearUserSwipes,
 } from '../api/client';
 import MovieCard from './MovieCard';
+import MatchesView from './MatchesView';
+import FiltersPanel from './FiltersPanel';
 
-const POPULAR_GENRES = [
-  'Боевик', 'Приключения', 'Мультфильм', 'Комедия', 'Криминал',
-  'Драма', 'Фэнтези', 'Ужасы', 'Мелодрама', 'Фантастика', 'Триллер',
-];
+const DEFAULT_MAX_AGE = 5;
 
 function sameGenres(a, b) {
   const normA = [...new Set((a || []).map((g) => g.toLowerCase()))].sort();
@@ -24,13 +25,16 @@ function sameGenres(a, b) {
 function makeEffectiveKey(eff) {
   if (!eff) return '';
   const genres = [...new Set((eff.genres || []).map((g) => g.toLowerCase()))].sort();
-  return `${eff.max_age ?? ''}|${genres.join(',')}`;
+  return `${eff.max_age ?? ''}|${eff.min_rating ?? ''}|${genres.join(',')}`;
 }
 
 function movieMatchesEffective(movieObj, eff) {
   if (!movieObj || !eff) return false;
   const minYear = new Date().getFullYear() - eff.max_age;
   if (movieObj.year != null && movieObj.year < minYear) {
+    return false;
+  }
+  if (eff.min_rating != null && (movieObj.rating == null || movieObj.rating < eff.min_rating)) {
     return false;
   }
   const effGenres = (eff.genres || []).map((g) => g.toLowerCase());
@@ -60,25 +64,43 @@ function loadSeenMatchIds(roomId, userId) {
 }
 
 export default function SwipeScreen({ user, onLogout, onEndSession }) {
+  const [activeTab, setActiveTab] = useState('swipe');
   const [movie, setMovie] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [isSwiping, setIsSwiping] = useState(false);
+  const [canUndo, setCanUndo] = useState(false);
+  const [undoMessage, setUndoMessage] = useState('');
+
+  const [matches, setMatches] = useState([]);
+  const [users, setUsers] = useState([]);
   const [matchQueue, setMatchQueue] = useState([]);
+  const [copiedInvite, setCopiedInvite] = useState(false);
 
   const [myMaxAge, setMyMaxAge] = useState(null);
+  const [myMinRating, setMyMinRating] = useState(null);
   const [myGenres, setMyGenres] = useState([]);
-  const [effectiveFilters, setEffectiveFilters] = useState({ max_age: 1, genres: [] });
+  const [effectiveFilters, setEffectiveFilters] = useState({
+    max_age: DEFAULT_MAX_AGE,
+    genres: [],
+    min_rating: null,
+  });
   const [partnerGenres, setPartnerGenres] = useState([]);
   const [participants, setParticipants] = useState(1);
 
   // Pending filters (применяются по кнопке)
-  const [pendingMaxAge, setPendingMaxAge] = useState(1);
+  const [pendingMaxAge, setPendingMaxAge] = useState(DEFAULT_MAX_AGE);
+  const [pendingMinRating, setPendingMinRating] = useState(null);
   const [pendingGenre, setPendingGenre] = useState([]);
 
   const seenMatchIdsRef = useRef(loadSeenMatchIds(user?.room_id, user?.id));
   const effectiveKeyRef = useRef('');
   const movieRef = useRef(null);
   const dirtyAgeRef = useRef(false);
+  const dirtyRatingRef = useRef(false);
+  const fetchSeqRef = useRef(0);
+  const isSwipingRef = useRef(false);
 
   useEffect(() => {
     movieRef.current = movie;
@@ -86,34 +108,45 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
 
   const hasPendingChanges =
     pendingMaxAge !== (myMaxAge ?? effectiveFilters.max_age) ||
+    pendingMinRating !== (myMinRating ?? effectiveFilters.min_rating ?? null) ||
     !sameGenres(pendingGenre, myGenres) ||
-    (myMaxAge === null && dirtyAgeRef.current);
+    (myMaxAge === null && dirtyAgeRef.current) ||
+    (myMinRating === null && dirtyRatingRef.current);
+
+  const hasActiveOverrides =
+    myMaxAge !== null || myMinRating !== null || myGenres.length > 0;
 
   const currentMatch = matchQueue[0] || null;
+
+  const saveSeenMatchIds = useCallback(() => {
+    const key = getSeenMatchesKey(user?.room_id, user?.id);
+    if (!key) return;
+    try {
+      localStorage.setItem(key, JSON.stringify([...seenMatchIdsRef.current]));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [user?.room_id, user?.id]);
 
   const markMatchSeen = useCallback(
     (movieId) => {
       if (movieId == null) return;
       seenMatchIdsRef.current.add(movieId);
-      const key = getSeenMatchesKey(user?.room_id, user?.id);
-      if (key) {
-        try {
-          localStorage.setItem(key, JSON.stringify([...seenMatchIdsRef.current]));
-        } catch {
-          // ignore storage quota errors
-        }
-      }
+      saveSeenMatchIds();
     },
-    [user?.room_id, user?.id]
+    [saveSeenMatchIds]
   );
 
   const fetchMovie = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setError('');
     try {
       const nextMovie = await getNextMovie();
+      if (seq !== fetchSeqRef.current) return;
       setMovie(nextMovie);
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
       if (err.response?.status === 404) {
         setError('Попробуйте расширить фильтры.');
       } else {
@@ -121,18 +154,26 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
       }
       setMovie(null);
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   const applyFilterResponse = useCallback((data, syncPending = false) => {
     const nextMyMaxAge = data?.my?.max_age ?? null;
+    const nextMyMinRating = data?.my?.min_rating ?? null;
     const nextMyGenres = (data?.my?.genres || []).map((g) => g.toLowerCase());
-    const nextEffective = data?.effective || { max_age: 1, genres: [] };
+    const nextEffective = data?.effective || {
+      max_age: DEFAULT_MAX_AGE,
+      genres: [],
+      min_rating: null,
+    };
     const nextPartnerGenres = (data?.partner_genres || []).map((g) => g.toLowerCase());
     const nextParticipants = data?.participants ?? 1;
 
     setMyMaxAge(nextMyMaxAge);
+    setMyMinRating(nextMyMinRating);
     setMyGenres(nextMyGenres);
     setEffectiveFilters(nextEffective);
     setPartnerGenres(nextPartnerGenres);
@@ -141,40 +182,97 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
 
     if (syncPending) {
       setPendingMaxAge(nextMyMaxAge ?? nextEffective.max_age);
+      setPendingMinRating(nextMyMinRating ?? nextEffective.min_rating ?? null);
       setPendingGenre(nextMyGenres);
       dirtyAgeRef.current = false;
+      dirtyRatingRef.current = false;
     }
   }, []);
+
+  const processMatchesPayload = useCallback(
+    (incomingMatches) => {
+      const list = Array.isArray(incomingMatches) ? incomingMatches : [];
+      setMatches(list);
+
+      const unseen = [];
+      for (const m of list) {
+        const movieId = m?.movie?.id;
+        if (movieId != null && !seenMatchIdsRef.current.has(movieId)) {
+          markMatchSeen(movieId);
+          unseen.push({
+            movie: m.movie,
+            matchedWith: Array.isArray(m.matched_with) ? m.matched_with : [],
+          });
+        }
+      }
+
+      if (unseen.length > 0) {
+        setMatchQueue((prev) => {
+          const existingIds = new Set(prev.map((item) => item.movie.id));
+          const additions = unseen.filter((item) => !existingIds.has(item.movie.id));
+          return additions.length > 0 ? [...prev, ...additions] : prev;
+        });
+      }
+    },
+    [markMatchSeen]
+  );
+
+  const syncRoomState = useCallback(
+    async ({ syncPending = false, checkMovieMatch = true } = {}) => {
+      const state = await getRoomState();
+      if (Array.isArray(state?.users)) {
+        setUsers(state.users);
+      }
+      processMatchesPayload(state?.matches);
+
+      const filtersData = state?.filters;
+      if (filtersData?.effective) {
+        if (syncPending) {
+          applyFilterResponse(filtersData, true);
+          return;
+        }
+
+        const newKey = makeEffectiveKey(filtersData.effective);
+        const hadKey = effectiveKeyRef.current !== '';
+        if (newKey !== effectiveKeyRef.current) {
+          setEffectiveFilters(filtersData.effective);
+          setPartnerGenres((filtersData.partner_genres || []).map((g) => g.toLowerCase()));
+          setParticipants(filtersData.participants ?? 1);
+          effectiveKeyRef.current = newKey;
+
+          if (!dirtyAgeRef.current && filtersData.my?.max_age == null) {
+            setPendingMaxAge(filtersData.effective.max_age);
+          }
+          if (!dirtyRatingRef.current && filtersData.my?.min_rating == null) {
+            setPendingMinRating(filtersData.effective.min_rating ?? null);
+          }
+
+          if (
+            checkMovieMatch &&
+            (hadKey || !movieMatchesEffective(movieRef.current, filtersData.effective))
+          ) {
+            fetchMovie();
+          }
+        } else {
+          setPartnerGenres((filtersData.partner_genres || []).map((g) => g.toLowerCase()));
+          setParticipants(filtersData.participants ?? 1);
+        }
+      }
+    },
+    [applyFilterResponse, fetchMovie, processMatchesPayload]
+  );
 
   useEffect(() => {
     seenMatchIdsRef.current = loadSeenMatchIds(user?.room_id, user?.id);
     setMatchQueue([]);
+    setMatches([]);
+    setUsers([]);
+    setCanUndo(false);
+    setActionError('');
+    setUndoMessage('');
     dirtyAgeRef.current = false;
+    dirtyRatingRef.current = false;
   }, [user?.room_id, user?.id]);
-
-  useEffect(() => {
-    if (!user?.id) return;
-    let cancelled = false;
-
-    const init = async () => {
-      try {
-        const data = await getFilters();
-        if (!cancelled) {
-          applyFilterResponse(data, true);
-        }
-      } catch (err) {
-        console.error('Failed to load filters', err);
-      }
-      if (!cancelled) {
-        fetchMovie();
-      }
-    };
-
-    init();
-    return () => {
-      cancelled = true;
-    };
-  }, [user?.id, applyFilterResponse, fetchMovie]);
 
   useEffect(() => {
     if (!user?.id) return;
@@ -183,57 +281,11 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
     const pollUpdates = async () => {
       if (document.hidden) return;
       try {
-        const [matches, filtersData] = await Promise.all([
-          getMatches(),
-          getFilters(),
-        ]);
-        if (cancelled) return;
-
-        if (Array.isArray(matches)) {
-          const unseen = [];
-          for (const m of matches) {
-            const movieId = m?.movie?.id;
-            if (movieId != null && !seenMatchIdsRef.current.has(movieId)) {
-              markMatchSeen(movieId);
-              unseen.push({
-                movie: m.movie,
-                matchedWith: Array.isArray(m.matched_with) ? m.matched_with : [],
-              });
-            }
-          }
-
-          if (unseen.length > 0) {
-            setMatchQueue((prev) => {
-              const existingIds = new Set(prev.map((item) => item.movie.id));
-              const additions = unseen.filter((item) => !existingIds.has(item.movie.id));
-              return additions.length > 0 ? [...prev, ...additions] : prev;
-            });
-          }
-        }
-
-        if (filtersData?.effective) {
-          const newKey = makeEffectiveKey(filtersData.effective);
-          const hadKey = effectiveKeyRef.current !== '';
-          if (newKey !== effectiveKeyRef.current) {
-            setEffectiveFilters(filtersData.effective);
-            setPartnerGenres((filtersData.partner_genres || []).map((g) => g.toLowerCase()));
-            setParticipants(filtersData.participants ?? 1);
-            effectiveKeyRef.current = newKey;
-
-            if (!dirtyAgeRef.current && filtersData.my?.max_age == null) {
-              setPendingMaxAge(filtersData.effective.max_age);
-            }
-
-            if (hadKey || !movieMatchesEffective(movieRef.current, filtersData.effective)) {
-              fetchMovie();
-            }
-          } else {
-            setPartnerGenres((filtersData.partner_genres || []).map((g) => g.toLowerCase()));
-            setParticipants(filtersData.participants ?? 1);
-          }
-        }
+        await syncRoomState();
       } catch (err) {
-        console.error('Failed to poll updates', err);
+        if (!cancelled) {
+          console.error('Failed to poll room state', err);
+        }
       }
     };
 
@@ -243,41 +295,73 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
       }
     };
 
-    pollUpdates();
-    const intervalId = setInterval(pollUpdates, 3000);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
+    let intervalId = null;
+
+    const init = async () => {
+      try {
+        await syncRoomState({ syncPending: true, checkMovieMatch: false });
+      } catch (err) {
+        console.error('Failed to load room state', err);
+      }
+      if (!cancelled) {
+        await fetchMovie();
+      }
+      if (!cancelled) {
+        intervalId = setInterval(pollUpdates, 3500);
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
+
+    init();
 
     return () => {
       cancelled = true;
-      clearInterval(intervalId);
+      if (intervalId !== null) {
+        clearInterval(intervalId);
+      }
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [user?.id, markMatchSeen, fetchMovie]);
+  }, [user?.id, syncRoomState, fetchMovie]);
+
+  useEffect(() => {
+    if (!undoMessage) return;
+    const timer = setTimeout(() => setUndoMessage(''), 2500);
+    return () => clearTimeout(timer);
+  }, [undoMessage]);
+
+  useEffect(() => {
+    if (!copiedInvite) return;
+    const timer = setTimeout(() => setCopiedInvite(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copiedInvite]);
 
   const applyFilters = async () => {
+    setActionError('');
     try {
-      const data = await updateMyFilters(pendingMaxAge, pendingGenre);
+      const data = await updateMyFilters(pendingMaxAge, pendingGenre, pendingMinRating);
       applyFilterResponse(data, true);
       fetchMovie();
     } catch (err) {
       console.error('Failed to update filters', err);
-      setError('Не удалось сохранить фильтры.');
+      setActionError('Не удалось сохранить фильтры.');
     }
   };
 
   const resetFilters = async () => {
+    setActionError('');
     try {
-      const data = await updateMyFilters(5, []);
+      const data = await updateMyFilters(null, [], null);
       applyFilterResponse(data, true);
       fetchMovie();
     } catch (err) {
       console.error('Failed to reset filters', err);
-      setError('Не удалось сбросить фильтры.');
+      setActionError('Не удалось сбросить фильтры.');
     }
   };
 
   const handleDiscoverMore = async () => {
     setError('');
+    setActionError('');
     setLoading(true);
     try {
       await discoverMovies({ pages: 3 });
@@ -292,33 +376,140 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
     }
   };
 
-  const handleSwipe = async (isLiked) => {
-    if (!movie) return;
+  const handleSwipe = useCallback(
+    async (isLiked) => {
+      const prevMovie = movieRef.current;
+      if (!prevMovie || isSwipingRef.current) return;
 
-    const currentMovieId = movie.id;
-    setMovie(null);
+      isSwipingRef.current = true;
+      setIsSwiping(true);
+      setActionError('');
+      setUndoMessage('');
+      setMovie(null);
 
-    try {
-      const res = await swipeMovie(currentMovieId, isLiked);
-      if (res.is_match && res.movie) {
-        markMatchSeen(res.movie.id);
-        setMatchQueue((prev) =>
-          prev.some((item) => item.movie.id === res.movie.id)
-            ? prev
-            : [...prev, { movie: res.movie, matchedWith: [] }]
-        );
+      try {
+        const res = await swipeMovie(prevMovie.id, isLiked);
+        setCanUndo(true);
+        if (res.is_match && res.movie) {
+          markMatchSeen(res.movie.id);
+          setMatchQueue((prev) =>
+            prev.some((item) => item.movie.id === res.movie.id)
+              ? prev
+              : [...prev, { movie: res.movie, matchedWith: [] }]
+          );
+          syncRoomState({ checkMovieMatch: false }).catch(() => {});
+        }
+        await fetchMovie();
+      } catch (err) {
+        console.error('Failed to save choice', err);
+        setMovie(prevMovie);
+        setActionError('Не удалось сохранить оценку. Попробуйте ещё раз.');
+      } finally {
+        isSwipingRef.current = false;
+        setIsSwiping(false);
       }
-      fetchMovie();
+    },
+    [fetchMovie, markMatchSeen, syncRoomState]
+  );
+
+  const handleUndo = useCallback(async () => {
+    if (isSwipingRef.current) return;
+    isSwipingRef.current = true;
+    setIsSwiping(true);
+    setActionError('');
+    try {
+      const res = await undoLastSwipe();
+      if (res?.movie) {
+        seenMatchIdsRef.current.delete(res.movie.id);
+        saveSeenMatchIds();
+        setMatches((prev) => prev.filter((item) => item?.movie?.id !== res.movie.id));
+        setMatchQueue((prev) => prev.filter((item) => item?.movie?.id !== res.movie.id));
+        setMovie(res.movie);
+        setError('');
+        setLoading(false);
+        setUndoMessage(`Отменена оценка: ${res.movie.title}`);
+      }
     } catch (err) {
-      console.error('Failed to save choice', err);
-      setError('Ошибка подключения при сохранении выбора.');
-      fetchMovie();
+      if (err.response?.status === 404) {
+        setCanUndo(false);
+        setUndoMessage('Нет оценок для отмены');
+      } else {
+        setActionError('Не удалось отменить последний свайп.');
+      }
+    } finally {
+      isSwipingRef.current = false;
+      setIsSwiping(false);
+    }
+  }, [saveSeenMatchIds]);
+
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (activeTab !== 'swipe' || currentMatch || !movieRef.current || loading || isSwipingRef.current) {
+        return;
+      }
+      const tag = e.target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) {
+        return;
+      }
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleSwipe(false);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleSwipe(true);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeTab, currentMatch, loading, handleSwipe]);
+
+  const handleCopyInvite = async () => {
+    const pin = sessionStorage.getItem('room_pin');
+    const url = pin
+      ? `${window.location.origin}/#pin=${pin}`
+      : window.location.origin;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedInvite(true);
+    } catch {
+      window.prompt('Скопируйте ссылку для приглашения:', url);
+    }
+  };
+
+  const handleClearSwipes = async () => {
+    if (!window.confirm('Очистить всю вашу историю оценок? Фильмы снова появятся в подборе.')) {
+      return;
+    }
+    setActionError('');
+    try {
+      await clearUserSwipes();
+      seenMatchIdsRef.current.clear();
+      saveSeenMatchIds();
+      setMatchQueue([]);
+      setCanUndo(false);
+      setUndoMessage('История оценок очищена');
+      await syncRoomState({ checkMovieMatch: false });
+      await fetchMovie();
+    } catch (err) {
+      console.error('Failed to clear swipes', err);
+      setActionError('Не удалось очистить историю оценок.');
     }
   };
 
   const adjustMaxAge = (delta) => {
     dirtyAgeRef.current = true;
     setPendingMaxAge((prev) => Math.max(1, Math.min(40, prev + delta)));
+  };
+
+  const handleChangeMaxAge = (val) => {
+    dirtyAgeRef.current = true;
+    setPendingMaxAge(val);
+  };
+
+  const handleChangeMinRating = (val) => {
+    dirtyRatingRef.current = true;
+    setPendingMinRating(val);
   };
 
   const toggleGenre = (g) => {
@@ -363,6 +554,7 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
             <h3 className="text-xl font-bold text-white mb-8">{currentMatch.movie.title}</h3>
 
             <button
+              type="button"
               onClick={() => setMatchQueue((prev) => prev.slice(1))}
               className="w-full py-4 bg-gradient-to-r from-purple-600 to-pink-600 text-white font-black rounded-2xl shadow-lg hover:shadow-purple-500/50 transition-all transform hover:scale-105 active:scale-95"
             >
@@ -372,159 +564,186 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
         </div>
       )}
 
-      {/* Main card area */}
-      <div className="flex-1 flex flex-col items-center justify-center w-full max-w-sm mb-6">
-        {loading && !movie && (
-          <div className="flex items-center space-x-2 animate-pulse text-purple-400">
-            <div className="w-4 h-4 rounded-full bg-purple-400"></div>
-            <div className="w-4 h-4 rounded-full bg-purple-400"></div>
-            <div className="w-4 h-4 rounded-full bg-purple-400"></div>
-          </div>
-        )}
-
-        {error && !loading && !movie && (
-          <div className="text-gray-400 text-center bg-gray-800 p-8 rounded-2xl w-full border border-gray-700 shadow-xl">
-            <div className="text-4xl mb-4">🎬</div>
-            <p>{error}</p>
-            <div className="flex flex-col gap-3 mt-6">
-              <button
-                onClick={handleDiscoverMore}
-                className="px-6 py-3 bg-gradient-to-r from-purple-600 to-pink-600 text-white font-bold rounded-xl shadow-lg hover:shadow-purple-500/50 transition-all"
-              >
-                Загрузить ещё фильмов
-              </button>
-              <button
-                onClick={resetFilters}
-                className="text-purple-400 hover:text-purple-300 font-medium underline"
-              >
-                Сбросить фильтры
-              </button>
-            </div>
-          </div>
-        )}
-
-        {!loading && movie && <MovieCard movie={movie} onSwipe={handleSwipe} />}
-      </div>
-
-      {/* Bottom controls */}
-      <div className="w-full max-w-sm flex flex-col items-center px-2 space-y-3 mt-4">
-        {/* Age Filter */}
-        <div className="w-full bg-gray-800 p-4 rounded-xl border border-gray-700 shadow-md">
-          <div className="flex items-center justify-between mb-3 text-gray-300">
-            <div className="flex flex-col">
-              <span className="text-sm font-medium">
-                свежесть <span className="text-purple-400 font-bold">{pendingMaxAge}</span> лет
-              </span>
-              {participants > 1 && effectiveFilters.max_age !== pendingMaxAge && (
-                <span className="text-[11px] text-pink-300">
-                  общая: до {effectiveFilters.max_age} лет
-                </span>
-              )}
-            </div>
-            <div className="flex items-center bg-gray-900 rounded-lg p-1 border border-gray-700">
-              <button
-                onClick={() => adjustMaxAge(-1)}
-                className="p-1 hover:text-purple-400 transition-colors"
-                title="Уменьшить"
-              >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 19l-7-7 7-7"></path>
-                </svg>
-              </button>
-              <div className="w-8 text-center text-xs font-bold text-gray-400">{pendingMaxAge}</div>
-              <button
-                onClick={() => adjustMaxAge(1)}
-                className="p-1 hover:text-purple-400 transition-colors"
-                title="Увеличить"
-              >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 5l7 7-7 7"></path>
-                </svg>
-              </button>
-            </div>
-          </div>
-          <input
-            type="range"
-            min="1"
-            max="40"
-            value={pendingMaxAge}
-            onChange={(e) => {
-              dirtyAgeRef.current = true;
-              setPendingMaxAge(parseInt(e.target.value, 10));
-            }}
-            className="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-purple-600"
-          />
-        </div>
-
-        {/* Genre Filter */}
-        <div className="w-full">
-          <div className="flex flex-wrap gap-2 justify-center">
-            <button
-              onClick={() => toggleGenre('')}
-              className={`px-3 py-1.5 rounded-full text-[11px] font-bold border transition-all ${
-                pendingGenre.length === 0
-                  ? 'bg-purple-600 border-purple-500 text-white shadow-lg shadow-purple-500/30'
-                  : 'bg-gray-800 border-gray-700 text-gray-400 hover:border-gray-500'
+      {/* Top Navigation & Room Header */}
+      <div className="w-full max-w-sm mb-4 space-y-2.5">
+        <div className="grid grid-cols-2 gap-1.5 bg-gray-800 p-1 rounded-2xl border border-gray-700">
+          <button
+            type="button"
+            onClick={() => setActiveTab('swipe')}
+            className={`py-2 px-3 rounded-xl text-xs font-bold transition-all ${
+              activeTab === 'swipe'
+                ? 'bg-gradient-to-r from-purple-600 to-pink-600 text-white shadow'
+                : 'text-gray-400 hover:text-white'
+            }`}
+          >
+            Подбор
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('matches')}
+            className={`py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+              activeTab === 'matches'
+                ? 'bg-gradient-to-r from-purple-600 to-pink-600 text-white shadow'
+                : 'text-gray-400 hover:text-white'
+            }`}
+          >
+            <span>Матчи</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] leading-none ${
+                activeTab === 'matches'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-purple-500/20 text-purple-300'
               }`}
             >
-              Все жанры
-            </button>
-            {POPULAR_GENRES.map((g) => {
-              const lower = g.toLowerCase();
-              const isMine = pendingGenre.includes(lower);
-              const isPartner = !isMine && partnerGenres.includes(lower);
-              return (
-                <button
-                  key={g}
-                  onClick={() => toggleGenre(g)}
-                  className={`px-3 py-1.5 rounded-full text-[11px] font-bold border transition-all ${
-                    isMine
-                      ? 'bg-purple-600 border-purple-500 text-white shadow-lg shadow-purple-500/30'
-                      : isPartner
-                        ? 'bg-pink-600/30 border-pink-500 text-pink-200'
-                        : 'bg-gray-800 border-gray-700 text-gray-400 hover:border-gray-500'
-                  }`}
-                >
-                  {g}
-                </button>
-              );
-            })}
-          </div>
-          {partnerGenres.length > 0 && (
-            <p className="text-[11px] text-pink-300/80 text-center mt-2">
-              Розовым отмечены жанры других участников — они объединяются с вашими
-            </p>
-          )}
+              {matches.length}
+            </span>
+          </button>
         </div>
 
-        {/* Apply Filters Button */}
-        <button
-          onClick={applyFilters}
-          disabled={!hasPendingChanges}
-          className={`w-full py-3 rounded-xl font-bold transition-all ${
-            hasPendingChanges
-              ? 'bg-gradient-to-r from-purple-600 to-pink-600 text-white shadow-lg hover:shadow-purple-500/50 hover:scale-105'
-              : 'bg-gray-700 text-gray-500 cursor-not-allowed'
-          }`}
-        >
-          ПРИМЕНИТЬ ФИЛЬТРЫ
-        </button>
+        <div className="flex items-center justify-between gap-2 px-1 text-xs">
+          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+            <Users className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+            {users.length > 0 ? (
+              users.map((u) => (
+                <span
+                  key={u.id}
+                  className={`px-2 py-0.5 rounded-full border text-[11px] truncate max-w-[90px] ${
+                    u.id === user?.id
+                      ? 'bg-purple-500/20 border-purple-500/40 text-purple-200 font-semibold'
+                      : 'bg-gray-800 border-gray-700 text-gray-300'
+                  }`}
+                >
+                  {u.username}
+                </span>
+              ))
+            ) : (
+              <span className="text-gray-400">Участников: {participants}</span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleCopyInvite}
+            className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-gray-800 border border-gray-700 text-gray-300 hover:text-white hover:border-purple-500/60 transition-colors text-[11px] font-medium"
+          >
+            {copiedInvite ? (
+              <>
+                <Check className="w-3 h-3 text-green-400" />
+                <span className="text-green-300">Скопировано</span>
+              </>
+            ) : (
+              <>
+                <Share2 className="w-3 h-3" />
+                <span>Пригласить</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
+
+      {/* Inline Status Banners */}
+      {actionError && (
+        <div className="w-full max-w-sm mb-3 px-4 py-2.5 rounded-xl bg-red-500/15 border border-red-500/40 text-red-300 text-xs text-center">
+          {actionError}
+        </div>
+      )}
+      {undoMessage && (
+        <div className="w-full max-w-sm mb-3 px-4 py-2 rounded-xl bg-purple-500/15 border border-purple-500/40 text-purple-200 text-xs text-center">
+          {undoMessage}
+        </div>
+      )}
+
+      {/* Main Content */}
+      {activeTab === 'matches' ? (
+        <div className="flex-1 w-full flex flex-col items-center">
+          <MatchesView
+            matches={matches}
+            onBackToSwipe={() => setActiveTab('swipe')}
+          />
+        </div>
+      ) : (
+        <>
+          <div className="flex-1 flex flex-col items-center justify-center w-full max-w-sm mb-4">
+            {loading && !movie && (
+              <div className="flex items-center space-x-2 animate-pulse text-purple-400">
+                <div className="w-4 h-4 rounded-full bg-purple-400"></div>
+                <div className="w-4 h-4 rounded-full bg-purple-400"></div>
+                <div className="w-4 h-4 rounded-full bg-purple-400"></div>
+              </div>
+            )}
+
+            {error && !loading && !movie && (
+              <div className="text-gray-400 text-center bg-gray-800 p-8 rounded-2xl w-full border border-gray-700 shadow-xl">
+                <div className="text-4xl mb-4">🎬</div>
+                <p>{error}</p>
+                <div className="flex flex-col gap-3 mt-6">
+                  <button
+                    type="button"
+                    onClick={handleDiscoverMore}
+                    className="px-6 py-3 bg-gradient-to-r from-purple-600 to-pink-600 text-white font-bold rounded-xl shadow-lg hover:shadow-purple-500/50 transition-all"
+                  >
+                    Загрузить ещё фильмов
+                  </button>
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="text-purple-400 hover:text-purple-300 font-medium underline"
+                  >
+                    Сбросить фильтры
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {!loading && movie && (
+              <MovieCard
+                movie={movie}
+                onSwipe={handleSwipe}
+                onUndo={handleUndo}
+                canUndo={canUndo}
+                disabled={isSwiping}
+              />
+            )}
+          </div>
+
+          <FiltersPanel
+            pendingMaxAge={pendingMaxAge}
+            onChangeMaxAge={handleChangeMaxAge}
+            onAdjustMaxAge={adjustMaxAge}
+            pendingMinRating={pendingMinRating}
+            onChangeMinRating={handleChangeMinRating}
+            pendingGenre={pendingGenre}
+            onToggleGenre={toggleGenre}
+            effectiveFilters={effectiveFilters}
+            partnerGenres={partnerGenres}
+            participants={participants}
+            hasPendingChanges={hasPendingChanges}
+            hasActiveOverrides={hasActiveOverrides}
+            onApply={applyFilters}
+            onReset={resetFilters}
+          />
+        </>
+      )}
 
       {/* Footer room & session controls */}
       <div className="w-full max-w-sm mt-8 pt-4 border-t border-gray-800 flex flex-col items-center gap-3 text-xs">
-        <div className="text-gray-400">
-          Участников в комнате: <span className="text-purple-300 font-semibold">{participants}</span>
-        </div>
-
-        <div className="flex items-center justify-center gap-4">
+        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
           <button
+            type="button"
+            onClick={handleClearSwipes}
+            className="text-gray-400 hover:text-white underline transition-colors"
+          >
+            Очистить оценки
+          </button>
+          <button
+            type="button"
             onClick={onLogout}
             className="text-gray-400 hover:text-white underline transition-colors"
           >
             Сменить пользователя ({user?.username})
           </button>
           <button
+            type="button"
             onClick={onEndSession}
             className="text-red-400 hover:text-red-300 underline transition-colors"
           >

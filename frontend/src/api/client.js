@@ -20,6 +20,7 @@ api.interceptors.response.use(
     if (error.response?.status === 401 && !error.config?.url?.startsWith('/rooms')) {
       localStorage.removeItem('token');
       localStorage.removeItem('movie_matcher_user');
+      sessionStorage.removeItem('room_pin');
       window.dispatchEvent(new Event('auth:unauthorized'));
     }
     return Promise.reject(error);
@@ -39,12 +40,13 @@ export const joinRoom = async (pin, username) => {
   return response.data;
 };
 
-export const getNextMovie = async (maxAge, genre) => {
+export const getNextMovie = async (maxAge, genre, minRating) => {
   const params = {};
   if (maxAge != null) params.max_age = maxAge;
   if (Array.isArray(genre) ? genre.length > 0 : genre != null) {
     params.genre = genre;
   }
+  if (minRating != null) params.min_rating = minRating;
   const response = await api.get('/movies/next', {
     params,
     paramsSerializer: {
@@ -62,8 +64,18 @@ export const swipeMovie = async (movieId, isLiked) => {
   return response.data;
 };
 
+export const undoLastSwipe = async () => {
+  const response = await api.delete('/swipes/last');
+  return response.data;
+};
+
 export const getMatches = async () => {
   const response = await api.get('/matches');
+  return response.data;
+};
+
+export const getRoomState = async () => {
+  const response = await api.get('/room/state');
   return response.data;
 };
 
@@ -72,10 +84,11 @@ export const getFilters = async () => {
   return response.data;
 };
 
-export const updateMyFilters = async (maxAge, genres) => {
+export const updateMyFilters = async (maxAge, genres, minRating = null) => {
   const response = await api.put('/users/me/filters', {
     max_age: maxAge,
     genres,
+    min_rating: minRating ?? null,
   });
   return response.data;
 };
@@ -95,6 +108,8 @@ export const discoverMovies = async (options = {}) => {
     const maxAge = options.maxAge ?? options.max_age;
     if (maxAge != null) params.max_age = maxAge;
     if (options.genre != null) params.genre = options.genre;
+    const minRating = options.minRating ?? options.min_rating;
+    if (minRating != null) params.min_rating = minRating;
   }
   const response = await api.post('/movies/discover', null, {
     params,
@@ -112,11 +127,6 @@ export const getActiveUsers = async () => {
 
 export const deleteCurrentUser = async () => {
   const response = await api.delete('/users/me');
-  return response.data;
-};
-
-export const deleteUser = async (userId) => {
-  const response = await api.delete(`/users/${userId}`);
   return response.data;
 };
 

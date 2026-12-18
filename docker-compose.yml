@@ -39,14 +39,18 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    volumes:
-      - ./backend:/app
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     networks:
       app_network:
         aliases:
           - backend
     command: >
-      sh -c "python migrate.py && uvicorn app.main:app --host 0.0.0.0 --port 8001 --reload"
+      sh -c "python migrate.py && uvicorn app.main:app --host 0.0.0.0 --port 8001"
 
   frontend:
     build: ./frontend
@@ -55,7 +59,8 @@ services:
     ports:
       - "3000:80"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     networks:
       - app_network
 

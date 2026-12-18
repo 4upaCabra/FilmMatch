@@ -1,11 +1,12 @@
 import asyncio
+import itertools
 import logging
 import secrets
 import time
 from datetime import datetime, timezone
 from typing import List, Optional, Union
 
-from sqlalchemy import and_, case, or_
+from sqlalchemy import and_, case, exists, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -14,6 +15,7 @@ from . import models, tmdb
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_MAX_AGE = 5
 TMDB_MAX_PAGE = 500
 DISCOVER_COOLDOWN_SECONDS = 300.0
 DISCOVER_ERROR_COOLDOWN_SECONDS = 60.0
@@ -148,12 +150,14 @@ def _make_discover_key(
     min_year: Optional[int] = None,
     genres_list: Optional[list[str]] = None,
     genre_mode: str = "or",
+    min_rating: Optional[float] = None,
 ) -> str:
     normalized = sorted(set(genres_list or []))
-    if min_year is None and not normalized:
+    rating_part = f"{min_rating:.1f}" if min_rating is not None and min_rating > 0 else ""
+    if min_year is None and not normalized and not rating_part:
         return "general"
     prefix = "and" if genre_mode == "and" else "filter"
-    return f"{prefix}:{min_year or ''}:{','.join(normalized)}"
+    return f"{prefix}:{min_year or ''}:{','.join(normalized)}:{rating_part}"
 
 
 def _get_next_discover_page(db: Session, key: str) -> int:
@@ -297,8 +301,9 @@ async def _fetch_tmdb_page(
     genres_list: list[str],
     genre_map: dict[int, str],
     genre_mode: str = "or",
+    min_rating: Optional[float] = None,
 ) -> list[dict]:
-    if min_year is not None or genres_list:
+    if min_year is not None or genres_list or (min_rating is not None and min_rating > 0):
         genre_ids: Optional[list[int]] = None
         if genres_list:
             reverse_genre_map = {name.lower(): gid for gid, name in genre_map.items()}
@@ -314,6 +319,7 @@ async def _fetch_tmdb_page(
             min_year=min_year,
             genre_ids=genre_ids,
             genre_mode=genre_mode,
+            min_rating=min_rating,
         )
 
     top_rated, now_playing, popular, trending = await asyncio.gather(
@@ -331,6 +337,7 @@ async def populate_discover_movies(
     min_year: Optional[int] = None,
     genres: Optional[Union[str, List[str]]] = None,
     genre_mode: str = "or",
+    min_rating: Optional[float] = None,
 ) -> int:
     """Fetch movies from TMDB and add new ones to DB."""
     genres_list = _normalize_genres(genres)
@@ -341,6 +348,7 @@ async def populate_discover_movies(
         genres_list,
         genre_map,
         genre_mode=genre_mode,
+        min_rating=min_rating,
     )
     return _save_movies_to_db(db, all_results, genre_map)
 
@@ -351,9 +359,10 @@ async def discover_next_pages(
     page: Optional[int] = None,
     min_year: Optional[int] = None,
     genres: Optional[Union[str, List[str]]] = None,
+    min_rating: Optional[float] = None,
 ) -> dict:
     genres_list = _normalize_genres(genres)
-    key = _make_discover_key(min_year, genres_list)
+    key = _make_discover_key(min_year, genres_list, min_rating=min_rating)
     start_page = page if page is not None else _get_next_discover_page(db, key)
 
     if start_page > TMDB_MAX_PAGE:
@@ -372,7 +381,13 @@ async def discover_next_pages(
     exhausted = False
 
     for current_page in range(start_page, end_page + 1):
-        results = await _fetch_tmdb_page(current_page, min_year, genres_list, genre_map)
+        results = await _fetch_tmdb_page(
+            current_page,
+            min_year,
+            genres_list,
+            genre_map,
+            min_rating=min_rating,
+        )
         if not results:
             exhausted = True
             break
@@ -400,10 +415,11 @@ async def populate_discover_batch(
     genres: Optional[Union[str, List[str]]] = None,
     db_session=None,
     genre_mode: str = "or",
+    min_rating: Optional[float] = None,
 ) -> int:
     """Загрузить несколько страниц фильмов из TMDB в фоне."""
     genres_list = _normalize_genres(genres)
-    key = _make_discover_key(min_year, genres_list, genre_mode=genre_mode)
+    key = _make_discover_key(min_year, genres_list, genre_mode=genre_mode, min_rating=min_rating)
     if key in _running_discover_keys:
         return 0
 
@@ -437,6 +453,7 @@ async def populate_discover_batch(
                 genres_list,
                 genre_map,
                 genre_mode=genre_mode,
+                min_rating=min_rating,
             )
             if not results:
                 exhausted = True
@@ -487,6 +504,44 @@ def get_active_genre_groups(db: Session, room_id: int) -> list[list[str]]:
     return unique_groups
 
 
+def _build_intersection_genre_combos(
+    normalized_groups: list[list[str]],
+    limit: int = 4,
+) -> list[list[str]]:
+    """Сформировать наборы жанров, удовлетворяющие всем группам участников (от простых к составным)."""
+    if len(normalized_groups) < 2 or limit <= 0:
+        return []
+
+    seen: set[tuple[str, ...]] = set()
+    combos: list[list[str]] = []
+
+    common = sorted(set.intersection(*(set(g) for g in normalized_groups)))
+    for g in common:
+        tkey = (g,)
+        if tkey not in seen:
+            seen.add(tkey)
+            combos.append([g])
+            if len(combos) >= limit:
+                return combos
+
+    candidates: list[list[str]] = []
+    seen_candidates: set[tuple[str, ...]] = set()
+    for prod in itertools.product(*normalized_groups):
+        combo = sorted(set(prod))
+        tkey = tuple(combo)
+        if tkey not in seen and tkey not in seen_candidates:
+            seen_candidates.add(tkey)
+            candidates.append(combo)
+
+    candidates.sort(key=lambda c: (len(c), c))
+    for combo in candidates:
+        combos.append(combo)
+        if len(combos) >= limit:
+            break
+
+    return combos
+
+
 async def get_next_movie(
     db: Session,
     user_id: int,
@@ -495,14 +550,26 @@ async def get_next_movie(
     genre: Optional[Union[str, List[str]]] = None,
     genre_groups: Optional[list[list[str]]] = None,
     my_genres: Optional[List[str]] = None,
+    min_rating: Optional[float] = None,
 ) -> Optional[models.Movie]:
     query = db.query(models.Movie)
 
-    swiped_subquery = db.query(models.Swipe.movie_id).filter(models.Swipe.user_id == user_id)
-    query = query.filter(~models.Movie.id.in_(swiped_subquery))
+    already_swiped = exists(
+        select(1).where(
+            models.Swipe.user_id == user_id,
+            models.Swipe.movie_id == models.Movie.id,
+        )
+    )
+    query = query.filter(~already_swiped)
 
     if min_year:
         query = query.filter(models.Movie.year >= min_year)
+
+    if min_rating is not None and min_rating > 0:
+        query = query.filter(
+            models.Movie.rating.is_not(None),
+            models.Movie.rating >= min_rating,
+        )
 
     genres_list = _normalize_genres(genre)
     if genres_list:
@@ -524,41 +591,52 @@ async def get_next_movie(
 
     now_mono = time.monotonic()
     if intersection_expr is not None:
-        and_key = _make_discover_key(min_year, genres_list, genre_mode="and")
-        intersection_count = query.filter(intersection_expr).count()
-        if (
-            intersection_count == 0
-            and and_key not in _running_discover_keys
-            and now_mono >= _discover_cooldowns.get(and_key, 0.0)
-        ):
-            next_and_page = _get_next_discover_page(db, and_key)
+        combos = _build_intersection_genre_combos(normalized_groups)
+        intersection_count = query.filter(intersection_expr).limit(10).count()
+        available_combo = None
+        available_key = None
+        for combo in combos:
+            candidate_key = _make_discover_key(
+                min_year,
+                combo,
+                genre_mode="and",
+                min_rating=min_rating,
+            )
+            if (
+                candidate_key not in _running_discover_keys
+                and now_mono >= _discover_cooldowns.get(candidate_key, 0.0)
+            ):
+                available_combo = combo
+                available_key = candidate_key
+                break
+
+        if intersection_count == 0 and available_combo is not None and available_key is not None:
+            next_and_page = _get_next_discover_page(db, available_key)
             if next_and_page <= TMDB_MAX_PAGE:
                 added_and = await populate_discover_movies(
                     db,
                     page=next_and_page,
                     min_year=min_year,
-                    genres=genres_list,
+                    genres=available_combo,
                     genre_mode="and",
+                    min_rating=min_rating,
                 )
-                _set_next_discover_page(db, and_key, next_and_page + 1)
+                _set_next_discover_page(db, available_key, next_and_page + 1)
                 if added_and == 0:
-                    _discover_cooldowns[and_key] = time.monotonic() + DISCOVER_COOLDOWN_SECONDS
+                    _discover_cooldowns[available_key] = time.monotonic() + DISCOVER_COOLDOWN_SECONDS
             else:
-                _discover_cooldowns[and_key] = time.monotonic() + DISCOVER_COOLDOWN_SECONDS
-        elif (
-            0 < intersection_count < 10
-            and and_key not in _running_discover_keys
-            and now_mono >= _discover_cooldowns.get(and_key, 0.0)
-        ):
+                _discover_cooldowns[available_key] = time.monotonic() + DISCOVER_COOLDOWN_SECONDS
+        elif 0 < intersection_count < 10 and available_combo is not None:
             from .database import SessionLocal
 
             and_task = asyncio.create_task(
                 populate_discover_batch(
                     pages=2,
                     min_year=min_year,
-                    genres=genres_list,
+                    genres=available_combo,
                     db_session=SessionLocal,
                     genre_mode="and",
+                    min_rating=min_rating,
                 )
             )
             _background_tasks.add(and_task)
@@ -592,8 +670,8 @@ async def get_next_movie(
 
     movie = query.order_by(*order_clauses).first()
 
-    count = query.count()
-    key = _make_discover_key(min_year, genres_list)
+    count = query.limit(20).count()
+    key = _make_discover_key(min_year, genres_list, min_rating=min_rating)
     now_mono = time.monotonic()
     if (
         count < 20
@@ -608,14 +686,19 @@ async def get_next_movie(
                 min_year=min_year,
                 genres=genres_list,
                 db_session=SessionLocal,
+                min_rating=min_rating,
             )
         )
         _background_tasks.add(task)
         task.add_done_callback(_background_tasks.discard)
 
     if my_genres_norm:
-        my_key = _make_discover_key(min_year, my_genres_norm)
-        my_count = query.filter(or_(*[models.Movie.genres.any(g) for g in my_genres_norm])).count()
+        my_key = _make_discover_key(min_year, my_genres_norm, min_rating=min_rating)
+        my_count = (
+            query.filter(or_(*[models.Movie.genres.any(g) for g in my_genres_norm]))
+            .limit(10)
+            .count()
+        )
         if (
             my_count < 10
             and my_key not in _running_discover_keys
@@ -629,6 +712,7 @@ async def get_next_movie(
                     min_year=min_year,
                     genres=my_genres_norm,
                     db_session=SessionLocal,
+                    min_rating=min_rating,
                 )
             )
             _background_tasks.add(my_task)
@@ -671,10 +755,12 @@ def delete_user(db: Session, user_id: int) -> None:
     db.commit()
 
 
-def _naive_dt(dt: Optional[datetime]) -> datetime:
+def _as_utc_dt(dt: Optional[datetime]) -> datetime:
     if dt is None:
-        return datetime.min
-    return dt.replace(tzinfo=None)
+        return datetime.min.replace(tzinfo=timezone.utc)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 def get_user_matches(db: Session, user_id: int, room_id: int) -> list[dict]:
@@ -715,7 +801,7 @@ def get_user_matches(db: Session, user_id: int, room_id: int) -> list[dict]:
             }
             grouped[row.movie_id] = entry
         entry["users"].add(row.username)
-        if _naive_dt(row.created_at) > _naive_dt(entry["matched_at"]):
+        if _as_utc_dt(row.created_at) > _as_utc_dt(entry["matched_at"]):
             entry["matched_at"] = row.created_at
 
     movies_by_id = {
@@ -732,20 +818,43 @@ def get_user_matches(db: Session, user_id: int, room_id: int) -> list[dict]:
         for movie_id, info in grouped.items()
         if movie_id in movies_by_id
     ]
-    matches.sort(key=lambda item: _naive_dt(item["matched_at"]), reverse=True)
+    matches.sort(key=lambda item: _as_utc_dt(item["matched_at"]), reverse=True)
     return matches
 
 
+def undo_last_swipe(db: Session, user_id: int) -> Optional[dict]:
+    """Отменить последний свайп пользователя и вернуть оценённый фильм."""
+    swipe = (
+        db.query(models.Swipe)
+        .filter(models.Swipe.user_id == user_id)
+        .order_by(models.Swipe.created_at.desc(), models.Swipe.id.desc())
+        .first()
+    )
+    if swipe is None:
+        return None
+    movie = swipe.movie
+    if movie is None:
+        return None
+    was_liked = bool(swipe.is_liked)
+    db.delete(swipe)
+    db.commit()
+    return {"movie": movie, "was_liked": was_liked}
+
+
 def get_effective_filters(db: Session, user_id: int, room_id: int) -> dict:
-    """Объединить фильтры участников комнаты: min по свежести, union по жанрам."""
+    """Объединить фильтры участников комнаты: min по свежести, max по рейтингу, union по жанрам."""
     users = db.query(models.User).filter(models.User.room_id == room_id).all()
     me = next((u for u in users if u.id == user_id), None)
 
     my_max_age = me.filter_max_age if me else None
+    my_min_rating = me.filter_min_rating if me else None
     my_genre_set = set(_normalize_genres(me.filter_genres if me else None))
 
     all_max_ages = [u.filter_max_age for u in users if u.filter_max_age is not None]
-    effective_max_age = min(all_max_ages) if all_max_ages else 1
+    effective_max_age = min(all_max_ages) if all_max_ages else DEFAULT_MAX_AGE
+
+    all_min_ratings = [u.filter_min_rating for u in users if u.filter_min_rating is not None]
+    effective_min_rating = max(all_min_ratings) if all_min_ratings else None
 
     other_genre_set: set[str] = set()
     for u in users:
@@ -756,8 +865,16 @@ def get_effective_filters(db: Session, user_id: int, room_id: int) -> dict:
     partner_genres = sorted(other_genre_set - my_genre_set)
 
     return {
-        "my": {"max_age": my_max_age, "genres": sorted(my_genre_set)},
-        "effective": {"max_age": effective_max_age, "genres": effective_genres},
+        "my": {
+            "max_age": my_max_age,
+            "genres": sorted(my_genre_set),
+            "min_rating": my_min_rating,
+        },
+        "effective": {
+            "max_age": effective_max_age,
+            "genres": effective_genres,
+            "min_rating": effective_min_rating,
+        },
         "partner_genres": partner_genres,
         "participants": len(users),
     }
@@ -769,11 +886,13 @@ def update_user_filters(
     room_id: int,
     max_age: Optional[int],
     genres: List[str],
+    min_rating: Optional[float] = None,
 ) -> dict:
     """Сохранить фильтры текущего пользователя и вернуть обновлённое объединение по комнате."""
     user = get_user(db, user_id)
     if user is not None:
         user.filter_max_age = max_age
         user.filter_genres = sorted(set(_normalize_genres(genres)))
+        user.filter_min_rating = min_rating
         db.commit()
     return get_effective_filters(db, user_id, room_id)

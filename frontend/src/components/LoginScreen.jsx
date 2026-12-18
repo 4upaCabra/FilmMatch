@@ -1,15 +1,37 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { createRoom, joinRoom } from '../api/client';
+
+function extractInvitePin() {
+  const hash = window.location.hash || '';
+  const hashMatch = hash.match(/pin=(\d{4,8})/);
+  if (hashMatch) {
+    return hashMatch[1];
+  }
+  const params = new URLSearchParams(window.location.search);
+  const queryPin = (params.get('pin') || '').trim();
+  if (/^\d{4,8}$/.test(queryPin)) {
+    return queryPin;
+  }
+  return '';
+}
 
 export default function LoginScreen({ onLogin }) {
   const inputRef = useRef(null);
   const [mode, setMode] = useState('create');
   const [pin, setPin] = useState('');
   const [username, setUsername] = useState('');
+  const [inviteDetected, setInviteDetected] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
+    const invitePin = extractInvitePin();
+    if (invitePin) {
+      setMode('join');
+      setPin(invitePin);
+      setInviteDetected(true);
+      window.history.replaceState(null, '', window.location.pathname);
+    }
     if (inputRef.current) {
       inputRef.current.focus();
     }
@@ -18,6 +40,9 @@ export default function LoginScreen({ onLogin }) {
   const switchMode = (nextMode) => {
     setMode(nextMode);
     setError('');
+    if (nextMode === 'create') {
+      setInviteDetected(false);
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -40,6 +65,7 @@ export default function LoginScreen({ onLogin }) {
           : await joinRoom(trimmedPin, trimmedName);
 
       localStorage.setItem('token', data.access_token);
+      sessionStorage.setItem('room_pin', trimmedPin);
       onLogin({
         id: data.user_id,
         username: data.username,
@@ -90,6 +116,12 @@ export default function LoginScreen({ onLogin }) {
             Войти по ПИН
           </button>
         </div>
+
+        {inviteDetected && mode === 'join' && (
+          <div className="mb-4 px-3 py-2 rounded-xl bg-purple-500/15 border border-purple-500/30 text-purple-200 text-xs">
+            ПИН-код подставлен из приглашения — введите имя
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <input

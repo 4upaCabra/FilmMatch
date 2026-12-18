@@ -31,6 +31,7 @@ class User(Base):
     username = Column(String, nullable=False)
     filter_max_age = Column(Integer, nullable=True)
     filter_genres = Column(ARRAY(String), nullable=True)
+    filter_min_rating = Column(Float, nullable=True)
 
     room = relationship("Room", back_populates="users")
     swipes = relationship("Swipe", back_populates="user", cascade="all, delete-orphan")
@@ -62,7 +63,7 @@ class Swipe(Base):
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     movie_id = Column(Integer, ForeignKey("movies.id", ondelete="CASCADE"), nullable=False, index=True)
     is_liked = Column(Boolean, nullable=False)
-    created_at = Column(DateTime, default=_utcnow)
+    created_at = Column(DateTime(timezone=True), default=_utcnow)
 
     user = relationship("User", back_populates="swipes")
     movie = relationship("Movie", back_populates="swipes")
