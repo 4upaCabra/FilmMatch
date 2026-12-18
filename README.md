@@ -6,13 +6,6 @@
 
 Веб-приложение для парного выбора фильмов: оценивайте фильмы свайпами или клавишами, настраивайте общие фильтры, смотрите список совпадений и выбирайте кино вместе.
 
-[![CI](https://github.com/4upaCabra/FilmMatch/actions/workflows/ci.yml/badge.svg)](https://github.com/4upaCabra/FilmMatch/actions/workflows/ci.yml)
-[![Python](https://img.shields.io/badge/Python-3.11-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![React](https://img.shields.io/badge/React-18-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
-[![Docker](https://img.shields.io/badge/Docker-✓-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://www.docker.com/)
-
 </div>
 
 ---
