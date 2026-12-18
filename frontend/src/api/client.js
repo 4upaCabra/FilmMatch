@@ -40,7 +40,7 @@ export const joinRoom = async (pin, username) => {
   return response.data;
 };
 
-export const getNextMovie = async (maxAge, genre, minRating, country) => {
+export const getNextMovie = async (maxAge, genre, minRating, country, excludeCountry) => {
   const params = {};
   if (maxAge != null) params.max_age = maxAge;
   if (Array.isArray(genre) ? genre.length > 0 : genre != null) {
@@ -49,6 +49,9 @@ export const getNextMovie = async (maxAge, genre, minRating, country) => {
   if (minRating != null) params.min_rating = minRating;
   if (Array.isArray(country) ? country.length > 0 : country != null) {
     params.country = country;
+  }
+  if (Array.isArray(excludeCountry) ? excludeCountry.length > 0 : excludeCountry != null) {
+    params.exclude_country = excludeCountry;
   }
   const response = await api.get('/movies/next', {
     params,
@@ -87,12 +90,19 @@ export const getFilters = async () => {
   return response.data;
 };
 
-export const updateMyFilters = async (maxAge, genres, minRating = null, countries = []) => {
+export const updateMyFilters = async (
+  maxAge,
+  genres,
+  minRating = null,
+  countries = [],
+  countriesMode = 'include'
+) => {
   const response = await api.put('/users/me/filters', {
     max_age: maxAge,
     genres,
     min_rating: minRating ?? null,
     countries: countries ?? [],
+    countries_mode: countriesMode === 'exclude' ? 'exclude' : 'include',
   });
   return response.data;
 };

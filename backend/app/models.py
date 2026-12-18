@@ -33,6 +33,7 @@ class User(Base):
     filter_genres = Column(ARRAY(String), nullable=True)
     filter_min_rating = Column(Float, nullable=True)
     filter_countries = Column(ARRAY(String), nullable=True)
+    filter_countries_mode = Column(String(16), nullable=True)
 
     room = relationship("Room", back_populates="users")
     swipes = relationship("Swipe", back_populates="user", cascade="all, delete-orphan")

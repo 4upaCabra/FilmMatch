@@ -160,6 +160,12 @@ def _normalize_countries(countries: Optional[Union[str, List[str]]]) -> list[str
     return sorted(result)
 
 
+def _normalize_countries_mode(mode: Optional[str]) -> str:
+    if isinstance(mode, str) and mode.strip().lower() == "exclude":
+        return "exclude"
+    return "include"
+
+
 def _make_discover_key(
     min_year: Optional[int] = None,
     genres_list: Optional[list[str]] = None,
@@ -640,11 +646,13 @@ def _build_intersection_genre_combos(
 
 
 def get_active_country_groups(db: Session, room_id: int) -> list[list[str]]:
-    """Собрать уникальные непустые наборы стран от пользователей комнаты."""
+    """Собрать уникальные непустые наборы включённых стран от пользователей комнаты."""
     users = db.query(models.User).filter(models.User.room_id == room_id).all()
     seen_keys: set[tuple[str, ...]] = set()
     unique_groups: list[list[str]] = []
     for u in users:
+        if _normalize_countries_mode(u.filter_countries_mode) != "include":
+            continue
         norm = _normalize_countries(u.filter_countries)
         if norm:
             tkey = tuple(norm)
@@ -652,6 +660,52 @@ def get_active_country_groups(db: Session, room_id: int) -> list[list[str]]:
                 seen_keys.add(tkey)
                 unique_groups.append(norm)
     return unique_groups
+
+
+async def _pick_verified_movie(
+    db: Session,
+    query,
+    order_clauses: list,
+    excluded_set: set[str],
+) -> Optional[models.Movie]:
+    if not excluded_set:
+        return query.order_by(*order_clauses).first()
+
+    failed_ids: set[int] = set()
+    for _ in range(3):
+        candidate_query = query
+        if failed_ids:
+            candidate_query = candidate_query.filter(~models.Movie.id.in_(failed_ids))
+        candidates = candidate_query.order_by(*order_clauses).limit(5).all()
+        if not candidates:
+            return None
+
+        if candidates[0].countries is not None and not (set(candidates[0].countries) & excluded_set):
+            return candidates[0]
+
+        to_enrich = [m for m in candidates if m.countries is None and m.tmdb_id]
+        if to_enrich:
+            fetched_lists = await asyncio.gather(
+                *[tmdb.fetch_movie_countries(m.tmdb_id) for m in to_enrich]
+            )
+            dirty = False
+            for movie_obj, fetched in zip(to_enrich, fetched_lists):
+                if fetched is not None:
+                    movie_obj.countries = fetched
+                    dirty = True
+                else:
+                    failed_ids.add(movie_obj.id)
+            if dirty:
+                db.commit()
+
+        for candidate in candidates:
+            if candidate.countries is not None and not (set(candidate.countries) & excluded_set):
+                return candidate
+
+        if not to_enrich:
+            break
+
+    return None
 
 
 async def get_next_movie(
@@ -665,6 +719,7 @@ async def get_next_movie(
     min_rating: Optional[float] = None,
     countries: Optional[Union[str, List[str]]] = None,
     country_groups: Optional[list[list[str]]] = None,
+    excluded_countries: Optional[Union[str, List[str]]] = None,
 ) -> Optional[models.Movie]:
     query = db.query(models.Movie)
 
@@ -695,6 +750,20 @@ async def get_next_movie(
         country_filters = [models.Movie.countries.any(c) for c in countries_list]
         query = query.filter(or_(*country_filters))
 
+    excluded_list = _normalize_countries(excluded_countries)
+    excluded_set = set(excluded_list)
+    if excluded_list:
+        excluded_overlap = or_(*[models.Movie.countries.any(c) for c in excluded_list])
+        query = query.filter(
+            or_(
+                and_(models.Movie.countries.is_(None), models.Movie.tmdb_id.is_not(None)),
+                and_(models.Movie.countries.is_not(None), ~excluded_overlap),
+            )
+        )
+
+    discover_countries = [c for c in countries_list if c not in excluded_set]
+    contradictory_countries = bool(countries_list) and not discover_countries
+
     normalized_groups: list[list[str]] = []
     if genre_groups:
         for grp in genre_groups:
@@ -711,7 +780,7 @@ async def get_next_movie(
     normalized_country_groups: list[list[str]] = []
     if country_groups:
         for grp in country_groups:
-            norm_grp = _normalize_countries(grp)
+            norm_grp = [c for c in _normalize_countries(grp) if c not in excluded_set]
             if norm_grp:
                 normalized_country_groups.append(norm_grp)
 
@@ -722,7 +791,7 @@ async def get_next_movie(
         )
 
     now_mono = time.monotonic()
-    if intersection_expr is not None:
+    if intersection_expr is not None and not contradictory_countries:
         combos = _build_intersection_genre_combos(normalized_groups)
         intersection_count = query.filter(intersection_expr).limit(10).count()
         available_combo = None
@@ -733,7 +802,7 @@ async def get_next_movie(
                 combo,
                 genre_mode="and",
                 min_rating=min_rating,
-                countries_list=countries_list,
+                countries_list=discover_countries,
             )
             if (
                 candidate_key not in _running_discover_keys
@@ -753,7 +822,7 @@ async def get_next_movie(
                     genres=available_combo,
                     genre_mode="and",
                     min_rating=min_rating,
-                    countries=countries_list,
+                    countries=discover_countries,
                 )
                 _set_next_discover_page(db, available_key, next_and_page + 1)
                 if added_and == 0:
@@ -771,7 +840,7 @@ async def get_next_movie(
                     db_session=SessionLocal,
                     genre_mode="and",
                     min_rating=min_rating,
-                    countries=countries_list,
+                    countries=discover_countries,
                 )
             )
             _background_tasks.add(and_task)
@@ -806,19 +875,22 @@ async def get_next_movie(
             order_clauses.append(case((and_(partner_liked_exists, country_intersection_expr), 0), else_=1))
             order_clauses.append(case((country_intersection_expr, 0), else_=1))
         order_clauses.append(case((partner_liked_exists, 0), else_=1))
+    if excluded_set:
+        order_clauses.append(case((models.Movie.countries.is_not(None), 0), else_=1))
     order_clauses.append(models.Movie.id)
 
-    movie = query.order_by(*order_clauses).first()
+    movie = await _pick_verified_movie(db, query, order_clauses, excluded_set)
 
     key = _make_discover_key(
         min_year,
         genres_list,
         min_rating=min_rating,
-        countries_list=countries_list,
+        countries_list=discover_countries,
     )
     now_mono = time.monotonic()
     if (
         movie is None
+        and not contradictory_countries
         and key not in _running_discover_keys
         and now_mono >= _discover_cooldowns.get(key, 0.0)
     ):
@@ -830,12 +902,12 @@ async def get_next_movie(
                 min_year=min_year,
                 genres=genres_list,
                 min_rating=min_rating,
-                countries=countries_list,
+                countries=discover_countries,
             )
             _set_next_discover_page(db, key, next_page + 1)
             if added_sync == 0:
                 _discover_cooldowns[key] = time.monotonic() + DISCOVER_COOLDOWN_SECONDS
-            movie = query.order_by(*order_clauses).first()
+            movie = await _pick_verified_movie(db, query, order_clauses, excluded_set)
         else:
             _discover_cooldowns[key] = time.monotonic() + DISCOVER_COOLDOWN_SECONDS
 
@@ -843,6 +915,7 @@ async def get_next_movie(
     now_mono = time.monotonic()
     if (
         count < 20
+        and not contradictory_countries
         and key not in _running_discover_keys
         and now_mono >= _discover_cooldowns.get(key, 0.0)
     ):
@@ -855,18 +928,18 @@ async def get_next_movie(
                 genres=genres_list,
                 db_session=SessionLocal,
                 min_rating=min_rating,
-                countries=countries_list,
+                countries=discover_countries,
             )
         )
         _background_tasks.add(task)
         task.add_done_callback(_background_tasks.discard)
 
-    if my_genres_norm:
+    if my_genres_norm and not contradictory_countries:
         my_key = _make_discover_key(
             min_year,
             my_genres_norm,
             min_rating=min_rating,
-            countries_list=countries_list,
+            countries_list=discover_countries,
         )
         my_count = (
             query.filter(or_(*[models.Movie.genres.any(g) for g in my_genres_norm]))
@@ -887,7 +960,7 @@ async def get_next_movie(
                     genres=my_genres_norm,
                     db_session=SessionLocal,
                     min_rating=min_rating,
-                    countries=countries_list,
+                    countries=discover_countries,
                 )
             )
             _background_tasks.add(my_task)
@@ -1031,7 +1104,11 @@ def get_effective_filters(db: Session, user_id: int, room_id: int) -> dict:
     my_max_age = me.filter_max_age if me else None
     my_min_rating = me.filter_min_rating if me else None
     my_genre_set = set(_normalize_genres(me.filter_genres if me else None))
-    my_country_set = set(_normalize_countries(me.filter_countries if me else None))
+    my_countries = _normalize_countries(me.filter_countries if me else None)
+    my_countries_mode = _normalize_countries_mode(me.filter_countries_mode if me else None)
+
+    my_included_set = set(my_countries) if my_countries_mode == "include" else set()
+    my_excluded_set = set(my_countries) if my_countries_mode == "exclude" else set()
 
     all_max_ages = [u.filter_max_age for u in users if u.filter_max_age is not None]
     effective_max_age = min(all_max_ages) if all_max_ages else DEFAULT_MAX_AGE
@@ -1040,33 +1117,43 @@ def get_effective_filters(db: Session, user_id: int, room_id: int) -> dict:
     effective_min_rating = max(all_min_ratings) if all_min_ratings else None
 
     other_genre_set: set[str] = set()
-    other_country_set: set[str] = set()
+    other_included_set: set[str] = set()
+    other_excluded_set: set[str] = set()
     for u in users:
         if u.id != user_id:
             other_genre_set.update(_normalize_genres(u.filter_genres))
-            other_country_set.update(_normalize_countries(u.filter_countries))
+            u_countries = _normalize_countries(u.filter_countries)
+            if _normalize_countries_mode(u.filter_countries_mode) == "exclude":
+                other_excluded_set.update(u_countries)
+            else:
+                other_included_set.update(u_countries)
 
     effective_genres = sorted(my_genre_set | other_genre_set)
     partner_genres = sorted(other_genre_set - my_genre_set)
 
-    effective_countries = sorted(my_country_set | other_country_set)
-    partner_countries = sorted(other_country_set - my_country_set)
+    effective_countries = sorted(my_included_set | other_included_set)
+    effective_excluded_countries = sorted(my_excluded_set | other_excluded_set)
+    partner_countries = sorted(other_included_set - my_included_set)
+    partner_excluded_countries = sorted(other_excluded_set - my_excluded_set)
 
     return {
         "my": {
             "max_age": my_max_age,
             "genres": sorted(my_genre_set),
             "min_rating": my_min_rating,
-            "countries": sorted(my_country_set),
+            "countries": my_countries,
+            "countries_mode": my_countries_mode,
         },
         "effective": {
             "max_age": effective_max_age,
             "genres": effective_genres,
             "min_rating": effective_min_rating,
             "countries": effective_countries,
+            "excluded_countries": effective_excluded_countries,
         },
         "partner_genres": partner_genres,
         "partner_countries": partner_countries,
+        "partner_excluded_countries": partner_excluded_countries,
         "participants": len(users),
     }
 
@@ -1079,6 +1166,7 @@ def update_user_filters(
     genres: List[str],
     min_rating: Optional[float] = None,
     countries: Optional[List[str]] = None,
+    countries_mode: str = "include",
 ) -> dict:
     """Сохранить фильтры текущего пользователя и вернуть обновлённое объединение по комнате."""
     user = get_user(db, user_id)
@@ -1087,5 +1175,6 @@ def update_user_filters(
         user.filter_genres = sorted(set(_normalize_genres(genres)))
         user.filter_min_rating = min_rating
         user.filter_countries = _normalize_countries(countries)
+        user.filter_countries_mode = _normalize_countries_mode(countries_mode)
         db.commit()
     return get_effective_filters(db, user_id, room_id)

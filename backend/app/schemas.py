@@ -1,6 +1,8 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+CountryFilterMode = Literal["include", "exclude"]
 
 
 class UserBase(BaseModel):
@@ -82,6 +84,7 @@ class UserFiltersUpdate(BaseModel):
     genres: List[str] = Field(default_factory=list)
     min_rating: Optional[float] = Field(default=None, ge=0.0, le=10.0)
     countries: List[str] = Field(default_factory=list)
+    countries_mode: CountryFilterMode = "include"
 
 
 class FilterValues(BaseModel):
@@ -89,6 +92,7 @@ class FilterValues(BaseModel):
     genres: List[str] = Field(default_factory=list)
     min_rating: Optional[float] = None
     countries: List[str] = Field(default_factory=list)
+    countries_mode: CountryFilterMode = "include"
 
 
 class EffectiveFilterValues(BaseModel):
@@ -96,6 +100,7 @@ class EffectiveFilterValues(BaseModel):
     genres: List[str] = Field(default_factory=list)
     min_rating: Optional[float] = None
     countries: List[str] = Field(default_factory=list)
+    excluded_countries: List[str] = Field(default_factory=list)
 
 
 class FiltersStateResponse(BaseModel):
@@ -103,6 +108,7 @@ class FiltersStateResponse(BaseModel):
     effective: EffectiveFilterValues
     partner_genres: List[str] = Field(default_factory=list)
     partner_countries: List[str] = Field(default_factory=list)
+    partner_excluded_countries: List[str] = Field(default_factory=list)
     participants: int = 1
 
 

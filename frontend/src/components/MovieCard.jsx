@@ -156,7 +156,7 @@ export default function MovieCard({
             src={movie.poster_url}
             alt={movie.title}
             draggable={false}
-            className="w-full h-full object-cover object-top pointer-events-none"
+            className="w-full h-full object-cover object-center pointer-events-none"
           />
         ) : (
           <span className="text-gray-400 font-medium text-xl text-center px-4">

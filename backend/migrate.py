@@ -25,6 +25,7 @@ def run_migrations() -> None:
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS filter_genres VARCHAR[];"))
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS filter_min_rating DOUBLE PRECISION;"))
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS filter_countries VARCHAR[];"))
+        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS filter_countries_mode VARCHAR(16);"))
         conn.execute(
             text(
                 """

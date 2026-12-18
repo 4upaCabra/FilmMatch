@@ -159,6 +159,7 @@ async def get_next_movie(
     genre: Optional[List[str]] = Query(default=None),
     min_rating: Optional[float] = Query(default=None, ge=0.0, le=10.0),
     country: Optional[List[str]] = Query(default=None),
+    exclude_country: Optional[List[str]] = Query(default=None),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
@@ -186,6 +187,10 @@ async def get_next_movie(
 
     target_genres = filters_state["effective"]["genres"] or genre
     target_countries = filters_state["effective"].get("countries") or country
+    target_excluded_countries = sorted(
+        set(filters_state["effective"].get("excluded_countries") or [])
+        | set(crud._normalize_countries(exclude_country))
+    )
     min_year = datetime.now(timezone.utc).year - target_max_age
     genre_groups = crud.get_active_genre_groups(db, current_user.room_id)
     country_groups = crud.get_active_country_groups(db, current_user.room_id)
@@ -201,6 +206,7 @@ async def get_next_movie(
         min_rating=target_min_rating,
         countries=target_countries,
         country_groups=country_groups,
+        excluded_countries=target_excluded_countries,
     )
     if not movie:
         raise HTTPException(status_code=404, detail="No movies left to swipe!")
@@ -376,4 +382,5 @@ def update_my_filters(
         genres=filters.genres,
         min_rating=filters.min_rating,
         countries=filters.countries,
+        countries_mode=filters.countries_mode,
     )

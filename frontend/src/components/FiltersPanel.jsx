@@ -32,9 +32,12 @@ export default function FiltersPanel({
   onToggleGenre,
   pendingCountries,
   onChangeCountries,
+  pendingCountriesMode,
+  onChangeCountriesMode,
   effectiveFilters,
   partnerGenres,
   partnerCountries,
+  partnerExcludedCountries,
   participants,
   hasPendingChanges,
   hasActiveOverrides,
@@ -126,7 +129,10 @@ export default function FiltersPanel({
       {/* Country Filter */}
       <CountryMultiSelect
         selected={pendingCountries}
+        mode={pendingCountriesMode}
+        onChangeMode={onChangeCountriesMode}
         partnerCountries={partnerCountries}
+        partnerExcludedCountries={partnerExcludedCountries}
         onChange={onChangeCountries}
       />
 

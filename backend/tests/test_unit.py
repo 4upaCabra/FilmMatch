@@ -114,6 +114,9 @@ def test_make_discover_key_and_helpers():
     assert crud._as_utc_dt(naive) == crud._as_utc_dt(aware)
     assert crud._normalize_genres([" Драма ", "", "Комедия"]) == ["драма", "комедия"]
     assert crud._normalize_countries([" us ", "FR", "us", "invalid", "12"]) == ["FR", "US"]
+    assert crud._normalize_countries_mode(None) == "include"
+    assert crud._normalize_countries_mode(" EXCLUDE ") == "exclude"
+    assert crud._normalize_countries_mode("unknown") == "include"
     assert crud._make_discover_key(2020, ["драма"], countries_list=["US", "FR"]) == (
         "filter:2020:драма::FR,US"
     )
@@ -132,9 +135,14 @@ def test_schemas_validation():
         genres=["драма"],
         min_rating=7.5,
         countries=["US", "FR"],
+        countries_mode="exclude",
     )
     assert flt.min_rating == 7.5
     assert flt.countries == ["US", "FR"]
+    assert flt.countries_mode == "exclude"
+
+    with pytest.raises(ValidationError):
+        schemas.UserFiltersUpdate(countries_mode="invalid")
 
     with pytest.raises(ValidationError):
         schemas.UserFiltersUpdate(min_rating=11.0)

@@ -193,3 +193,90 @@ def test_joint_filters_matching_undo_and_room_state(client, db_session):
 
     assert client.delete("/swipes/last", headers=bob_h).status_code == 404
     assert client.get("/room/state", headers=alice_h).json()["matches"] == []
+
+
+def test_exclude_countries_and_mixed_room_filters(client, db_session, monkeypatch):
+    movies = _seed_movies(db_session)
+    extra = [
+        models.Movie(
+            tmdb_id=104,
+            title="Немецкая лента",
+            year=2025,
+            genres=["драма"],
+            countries=None,
+            rating=8.1,
+            poster_url="https://example.com/104.jpg",
+            description="Описание немецкой ленты",
+        ),
+        models.Movie(
+            tmdb_id=105,
+            title="Скрытый Голливуд",
+            year=2025,
+            genres=["драма"],
+            countries=None,
+            rating=8.4,
+            poster_url="https://example.com/105.jpg",
+            description="Описание скрытого фильма США",
+        ),
+    ]
+    db_session.add_all(extra)
+    db_session.commit()
+    for m in extra:
+        db_session.refresh(m)
+
+    async def fake_countries_by_id(tmdb_id: int):
+        if tmdb_id == 104:
+            return ["DE"]
+        if tmdb_id == 105:
+            return ["US"]
+        return ["US"]
+
+    monkeypatch.setattr(tmdb, "fetch_movie_countries", fake_countries_by_id)
+
+    alice = client.post("/rooms", json={"username": "Alice", "pin": "2468"}).json()
+    bob = client.post("/rooms/join", json={"username": "Bob", "pin": "2468"}).json()
+    alice_h = {"Authorization": f"Bearer {alice['access_token']}"}
+    bob_h = {"Authorization": f"Bearer {bob['access_token']}"}
+
+    # Bob excludes US -> movies with US (101, 102, and lazily-enriched 105) must be skipped
+    upd_b = client.put(
+        "/users/me/filters",
+        json={"max_age": 20, "genres": [], "countries": ["us"], "countries_mode": "exclude"},
+        headers=bob_h,
+    )
+    assert upd_b.status_code == 200
+    assert upd_b.json()["my"]["countries_mode"] == "exclude"
+    assert upd_b.json()["effective"]["excluded_countries"] == ["US"]
+
+    picked_bob = client.get("/movies/next", headers=bob_h)
+    assert picked_bob.status_code == 200
+    assert picked_bob.json()["id"] == movies[2].id
+    assert picked_bob.json()["countries"] == ["RU"]
+
+    # After swiping RU, lazy enrichment checks 104 (DE) and 105 (US), skips US and returns DE
+    client.post("/swipe", json={"movie_id": movies[2].id, "is_liked": False}, headers=bob_h)
+    picked_bob_2 = client.get("/movies/next", headers=bob_h)
+    assert picked_bob_2.status_code == 200
+    assert picked_bob_2.json()["id"] == extra[0].id
+    assert picked_bob_2.json()["countries"] == ["DE"]
+
+    # Alice includes FR and DE while Bob excludes FR -> mixed room excludes FR and shows DE
+    client.put(
+        "/users/me/filters",
+        json={"max_age": 20, "genres": [], "countries": ["fr", "de"], "countries_mode": "include"},
+        headers=alice_h,
+    )
+    client.put(
+        "/users/me/filters",
+        json={"max_age": 20, "genres": [], "countries": ["fr"], "countries_mode": "exclude"},
+        headers=bob_h,
+    )
+    state_a = client.get("/room/state", headers=alice_h).json()
+    assert state_a["filters"]["effective"]["countries"] == ["DE", "FR"]
+    assert state_a["filters"]["effective"]["excluded_countries"] == ["FR"]
+    assert state_a["filters"]["partner_excluded_countries"] == ["FR"]
+
+    nxt_mixed = client.get("/movies/next", headers=alice_h)
+    assert nxt_mixed.status_code == 200
+    assert nxt_mixed.json()["id"] == extra[0].id
+    assert nxt_mixed.json()["countries"] == ["DE"]
