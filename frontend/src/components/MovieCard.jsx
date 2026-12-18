@@ -9,7 +9,9 @@ import {
   ChevronUp,
 } from 'lucide-react';
 
-const SWIPE_THRESHOLD = 100;
+const SWIPE_THRESHOLD = 110;
+const LOCK_THRESHOLD = 14;
+const HORIZONTAL_RATIO = 1.35;
 
 export default function MovieCard({
   movie,
@@ -22,13 +24,16 @@ export default function MovieCard({
   const [dragX, setDragX] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const startXRef = useRef(0);
+  const startYRef = useRef(0);
   const pointerIdRef = useRef(null);
+  const gestureAxisRef = useRef(null);
 
   useEffect(() => {
     setExpanded(false);
     setDragX(0);
     setIsDragging(false);
     pointerIdRef.current = null;
+    gestureAxisRef.current = null;
   }, [movie?.id]);
 
   if (!movie) return null;
@@ -44,33 +49,64 @@ export default function MovieCard({
   const handlePointerDown = (e) => {
     if (disabled) return;
     if (e.target.closest('button, a')) return;
-    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
 
     pointerIdRef.current = e.pointerId;
     startXRef.current = e.clientX;
-    setIsDragging(true);
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    startYRef.current = e.clientY;
+    gestureAxisRef.current = null;
   };
 
   const handlePointerMove = (e) => {
-    if (!isDragging || pointerIdRef.current !== e.pointerId) return;
-    setDragX(e.clientX - startXRef.current);
-  };
+    if (pointerIdRef.current !== e.pointerId) return;
 
-  const finishDrag = (e) => {
-    if (!isDragging || pointerIdRef.current !== e.pointerId) return;
-    const finalX = e.clientX - startXRef.current;
-    setIsDragging(false);
-    pointerIdRef.current = null;
-    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+    const dx = e.clientX - startXRef.current;
+    const dy = e.clientY - startYRef.current;
+
+    if (gestureAxisRef.current === 'vertical') return;
+
+    if (gestureAxisRef.current === null) {
+      if (Math.abs(dx) < LOCK_THRESHOLD && Math.abs(dy) < LOCK_THRESHOLD) {
+        return;
+      }
+      if (Math.abs(dx) >= Math.abs(dy) * HORIZONTAL_RATIO) {
+        gestureAxisRef.current = 'horizontal';
+        setIsDragging(true);
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      } else {
+        gestureAxisRef.current = 'vertical';
+        return;
+      }
     }
 
-    if (Math.abs(finalX) >= SWIPE_THRESHOLD && !disabled) {
-      setDragX(0);
+    if (gestureAxisRef.current === 'horizontal') {
+      setDragX(dx);
+    }
+  };
+
+  const resetGesture = (e) => {
+    pointerIdRef.current = null;
+    gestureAxisRef.current = null;
+    setIsDragging(false);
+    setDragX(0);
+    if (e?.currentTarget?.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  };
+
+  const cancelDrag = (e) => {
+    if (pointerIdRef.current !== e.pointerId) return;
+    resetGesture(e);
+  };
+
+  const handlePointerUp = (e) => {
+    if (pointerIdRef.current !== e.pointerId) return;
+    const wasHorizontal = gestureAxisRef.current === 'horizontal';
+    const finalX = e.clientX - startXRef.current;
+    resetGesture(e);
+
+    if (wasHorizontal && Math.abs(finalX) >= SWIPE_THRESHOLD && !disabled) {
       onSwipe(finalX > 0);
-    } else {
-      setDragX(0);
     }
   };
 
@@ -81,8 +117,8 @@ export default function MovieCard({
     <div
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
-      onPointerUp={finishDrag}
-      onPointerCancel={finishDrag}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={cancelDrag}
       style={{
         transform: `translateX(${dragX}px) rotate(${dragX * 0.04}deg)`,
         transition: isDragging ? 'none' : 'transform 200ms ease-out',
