@@ -1,5 +1,17 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Check, Share2, Users } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ExternalLink,
+  LogOut,
+  RotateCcw,
+  Share2,
+  SlidersHorizontal,
+  Trash2,
+  User,
+  Users,
+  X,
+} from 'lucide-react';
 import {
   getNextMovie,
   swipeMovie,
@@ -93,6 +105,8 @@ function loadSeenMatchIds(roomId, userId) {
 
 export default function SwipeScreen({ user, onLogout, onEndSession }) {
   const [activeTab, setActiveTab] = useState('swipe');
+  const [isFiltersOpen, setIsFiltersOpen] = useState(false);
+  const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
   const [movie, setMovie] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -137,10 +151,40 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
   const dirtyRatingRef = useRef(false);
   const fetchSeqRef = useRef(0);
   const isSwipingRef = useRef(false);
+  const profileMenuRef = useRef(null);
 
   useEffect(() => {
     movieRef.current = movie;
   }, [movie]);
+
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target)) {
+        setIsProfileMenuOpen(false);
+      }
+    };
+    const handleEscape = (e) => {
+      if (e.key === 'Escape') {
+        setIsProfileMenuOpen(false);
+        setIsFiltersOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handleOutside);
+    window.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutside);
+      window.removeEventListener('keydown', handleEscape);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isFiltersOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isFiltersOpen]);
 
   const hasPendingChanges =
     pendingMaxAge !== (myMaxAge ?? effectiveFilters.max_age) ||
@@ -157,6 +201,13 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
     myMinRating !== null ||
     myGenres.length > 0 ||
     myCountries.length > 0;
+
+  const activeFilterCount =
+    (effectiveFilters.max_age !== DEFAULT_MAX_AGE ? 1 : 0) +
+    (effectiveFilters.min_rating != null ? 1 : 0) +
+    ((effectiveFilters.countries?.length || 0) > 0 ? 1 : 0) +
+    ((effectiveFilters.excluded_countries?.length || 0) > 0 ? 1 : 0) +
+    ((effectiveFilters.genres?.length || 0) > 0 ? 1 : 0);
 
   const currentMatch = matchQueue[0] || null;
 
@@ -334,6 +385,8 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
     setCanUndo(false);
     setActionError('');
     setUndoMessage('');
+    setIsFiltersOpen(false);
+    setIsProfileMenuOpen(false);
     dirtyAgeRef.current = false;
     dirtyRatingRef.current = false;
   }, [user?.room_id, user?.id]);
@@ -410,6 +463,7 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
         pendingCountriesMode
       );
       applyFilterResponse(data, true);
+      setIsFiltersOpen(false);
       fetchMovie();
     } catch (err) {
       console.error('Failed to update filters', err);
@@ -422,6 +476,7 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
     try {
       const data = await updateMyFilters(null, [], null, [], 'include');
       applyFilterResponse(data, true);
+      setIsFiltersOpen(false);
       fetchMovie();
     } catch (err) {
       console.error('Failed to reset filters', err);
@@ -514,7 +569,15 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
 
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if (activeTab !== 'swipe' || currentMatch || !movieRef.current || loading || isSwipingRef.current) {
+      if (
+        activeTab !== 'swipe' ||
+        isFiltersOpen ||
+        isProfileMenuOpen ||
+        currentMatch ||
+        !movieRef.current ||
+        loading ||
+        isSwipingRef.current
+      ) {
         return;
       }
       const tag = e.target?.tagName?.toLowerCase();
@@ -532,7 +595,7 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeTab, currentMatch, loading, handleSwipe]);
+  }, [activeTab, isFiltersOpen, isProfileMenuOpen, currentMatch, loading, handleSwipe]);
 
   const handleCopyInvite = async () => {
     const pin = sessionStorage.getItem('room_pin');
@@ -548,6 +611,7 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
   };
 
   const handleClearSwipes = async () => {
+    setIsProfileMenuOpen(false);
     if (!window.confirm('Очистить всю вашу историю оценок? Фильмы снова появятся в подборе.')) {
       return;
     }
@@ -593,23 +657,91 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
     }
   };
 
+  const filterPanelProps = {
+    pendingMaxAge,
+    onChangeMaxAge: handleChangeMaxAge,
+    onAdjustMaxAge: adjustMaxAge,
+    pendingMinRating,
+    onChangeMinRating: handleChangeMinRating,
+    pendingGenre,
+    onToggleGenre: toggleGenre,
+    pendingCountries,
+    onChangeCountries: setPendingCountries,
+    pendingCountriesMode,
+    onChangeCountriesMode: setPendingCountriesMode,
+    effectiveFilters,
+    partnerGenres,
+    partnerCountries,
+    partnerExcludedCountries,
+    participants,
+    hasPendingChanges,
+    hasActiveOverrides,
+    onApply: applyFilters,
+    onReset: resetFilters,
+  };
+
+  const summaryChips = [];
+  summaryChips.push({
+    key: 'age',
+    label: `до ${effectiveFilters.max_age} л.`,
+    tone: 'neutral',
+  });
+  if (effectiveFilters.min_rating != null) {
+    summaryChips.push({
+      key: 'rating',
+      label: `★ ${effectiveFilters.min_rating}+`,
+      tone: 'neutral',
+    });
+  }
+  if (effectiveFilters.countries?.length > 0) {
+    summaryChips.push({
+      key: 'countries',
+      label: formatCountries(effectiveFilters.countries, 2),
+      tone: 'purple',
+    });
+  }
+  if (effectiveFilters.excluded_countries?.length > 0) {
+    summaryChips.push({
+      key: 'excluded',
+      label: `кроме: ${formatCountries(effectiveFilters.excluded_countries, 2)}`,
+      tone: 'red',
+    });
+  }
+  if (effectiveFilters.genres?.length > 0) {
+    const shownGenres = effectiveFilters.genres.slice(0, 2).join(', ');
+    const extraGenres = effectiveFilters.genres.length - 2;
+    summaryChips.push({
+      key: 'genres',
+      label: extraGenres > 0 ? `${shownGenres} +${extraGenres}` : shownGenres,
+      tone: 'purple',
+    });
+  }
+
+  const currentMatchKpUrl = currentMatch?.movie
+    ? `https://www.kinopoisk.ru/index.php?kp_query=${encodeURIComponent(
+        currentMatch.movie.year
+          ? `${currentMatch.movie.title} ${currentMatch.movie.year}`
+          : currentMatch.movie.title
+      )}`
+    : null;
+
   return (
-    <div className="min-h-screen bg-gray-900 flex flex-col items-center pt-4 px-4 pb-8 relative overflow-x-hidden">
+    <div className="min-h-screen bg-gray-950 bg-[radial-gradient(ellipse_at_top,_rgba(147,51,234,0.16),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(219,39,119,0.10),_transparent_50%)] flex flex-col items-center pt-3 px-4 pb-8 relative overflow-x-hidden">
       {/* Match Overlay */}
       {currentMatch && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-md p-6">
-          <div className="bg-gray-800 border border-purple-500/50 rounded-3xl p-8 max-w-sm w-full shadow-[0_0_50px_rgba(168,85,247,0.4)] text-center">
-            <div className="text-5xl mb-4 animate-bounce">🔥</div>
-            <h2 className="text-4xl font-black text-white mb-2 tracking-tighter uppercase italic">
+          <div className="bg-gray-900 border border-purple-500/50 rounded-3xl p-7 max-w-sm w-full shadow-[0_0_50px_rgba(168,85,247,0.4)] text-center">
+            <div className="text-5xl mb-3 animate-bounce">🔥</div>
+            <h2 className="text-3xl font-black text-white mb-1.5 tracking-tight italic">
               Это матч!
             </h2>
-            <p className="text-purple-400 font-medium mb-6">
+            <p className="text-purple-300 font-medium text-sm mb-5">
               {currentMatch.matchedWith.length > 0
                 ? `Совпадение с: ${currentMatch.matchedWith.join(', ')}`
                 : 'Вы оба выбрали этот фильм'}
             </p>
 
-            <div className="aspect-[2/3] w-48 mx-auto mb-6 rounded-2xl overflow-hidden shadow-2xl border-2 border-purple-500 bg-gray-900 flex items-center justify-center">
+            <div className="aspect-[2/3] w-44 mx-auto mb-5 rounded-2xl overflow-hidden shadow-2xl border-2 border-purple-500 bg-gray-950 flex items-center justify-center">
               {currentMatch.movie.poster_url ? (
                 <img
                   src={currentMatch.movie.poster_url}
@@ -623,7 +755,7 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
 
             <h3 className="text-xl font-bold text-white mb-1">{currentMatch.movie.title}</h3>
             {(currentMatch.movie.year || currentMatch.movie.countries?.length > 0) && (
-              <p className="text-xs text-gray-400 mb-7">
+              <p className="text-xs text-gray-400 mb-6">
                 {[
                   currentMatch.movie.year ? String(currentMatch.movie.year) : '',
                   formatCountries(currentMatch.movie.countries, 2),
@@ -633,56 +765,204 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
               </p>
             )}
             {!(currentMatch.movie.year || currentMatch.movie.countries?.length > 0) && (
-              <div className="mb-7" />
+              <div className="mb-6" />
             )}
 
             <button
               type="button"
               onClick={() => setMatchQueue((prev) => prev.slice(1))}
-              className="w-full py-4 bg-gradient-to-r from-purple-600 to-pink-600 text-white font-black rounded-2xl shadow-lg hover:shadow-purple-500/50 transition-all transform hover:scale-105 active:scale-95"
+              className="w-full py-3.5 bg-gradient-to-r from-purple-600 to-pink-600 text-white font-bold rounded-2xl shadow-lg hover:shadow-purple-500/50 transition-all transform hover:scale-[1.02] active:scale-[0.98]"
             >
-              ПРОДОЛЖИТЬ
+              Продолжить
             </button>
+
+            <div className="flex items-center justify-center gap-4 mt-4 text-xs text-gray-400">
+              {currentMatchKpUrl && (
+                <a
+                  href={currentMatchKpUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 hover:text-purple-300 transition-colors"
+                >
+                  Кинопоиск <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setMatchQueue((prev) => prev.slice(1));
+                  setActiveTab('matches');
+                }}
+                className="text-purple-300 hover:text-white font-medium transition-colors"
+              >
+                К матчам
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Filters Bottom Sheet */}
+      {isFiltersOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden flex flex-col justify-end">
+          <div
+            onClick={() => setIsFiltersOpen(false)}
+            className="fixed inset-0 bg-black/70 backdrop-blur-sm"
+          />
+          <div className="relative z-50 w-full max-w-md mx-auto max-h-[85vh] flex flex-col bg-gray-900 border-t border-white/15 rounded-t-3xl shadow-2xl">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/10 shrink-0">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal className="w-4 h-4 text-purple-400" />
+                <h2 className="text-sm font-bold text-white">Фильтры комнаты</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsFiltersOpen(false)}
+                aria-label="Закрыть фильтры"
+                className="p-1.5 rounded-full text-gray-400 hover:text-white hover:bg-gray-800 transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto px-4 pt-4 pb-12">
+              <FiltersPanel {...filterPanelProps} />
+            </div>
           </div>
         </div>
       )}
 
       {/* Top Navigation & Room Header */}
-      <div className="w-full max-w-sm mb-4 space-y-2.5">
-        <div className="grid grid-cols-2 gap-1.5 bg-gray-800 p-1 rounded-2xl border border-gray-700">
-          <button
-            type="button"
-            onClick={() => setActiveTab('swipe')}
-            className={`py-2 px-3 rounded-xl text-xs font-bold transition-all ${
-              activeTab === 'swipe'
-                ? 'bg-gradient-to-r from-purple-600 to-pink-600 text-white shadow'
-                : 'text-gray-400 hover:text-white'
-            }`}
-          >
-            Подбор
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('matches')}
-            className={`py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
-              activeTab === 'matches'
-                ? 'bg-gradient-to-r from-purple-600 to-pink-600 text-white shadow'
-                : 'text-gray-400 hover:text-white'
-            }`}
-          >
-            <span>Матчи</span>
-            <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] leading-none ${
-                activeTab === 'matches'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-purple-500/20 text-purple-300'
+      <div className="w-full max-w-sm lg:max-w-4xl mb-3 space-y-2">
+        <div className="flex items-center gap-2">
+          <div className="flex-1 grid grid-cols-2 gap-1 bg-gray-900/90 p-1 rounded-2xl border border-white/10">
+            <button
+              type="button"
+              onClick={() => setActiveTab('swipe')}
+              className={`py-2 px-3 rounded-xl text-xs font-bold transition-all ${
+                activeTab === 'swipe'
+                  ? 'bg-gradient-to-r from-purple-600 to-pink-600 text-white shadow'
+                  : 'text-gray-400 hover:text-white'
               }`}
             >
-              {matches.length}
-            </span>
-          </button>
+              Подбор
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('matches')}
+              className={`py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+                activeTab === 'matches'
+                  ? 'bg-gradient-to-r from-purple-600 to-pink-600 text-white shadow'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              <span>Матчи</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] leading-none ${
+                  activeTab === 'matches'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-purple-500/20 text-purple-300'
+                }`}
+              >
+                {matches.length}
+              </span>
+            </button>
+          </div>
+
+          {activeTab === 'swipe' && (
+            <button
+              type="button"
+              onClick={() => setIsFiltersOpen(true)}
+              aria-label="Открыть фильтры"
+              className="lg:hidden relative shrink-0 inline-flex items-center gap-1.5 px-3 py-2.5 rounded-2xl bg-gray-900/90 border border-white/10 text-xs font-bold text-gray-200 hover:text-white hover:border-purple-500/50 transition-colors"
+            >
+              <SlidersHorizontal className="w-4 h-4 text-purple-400" />
+              {activeFilterCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] leading-none bg-purple-600 text-white">
+                  {activeFilterCount}
+                </span>
+              )}
+              {hasPendingChanges && (
+                <span className="w-2 h-2 rounded-full bg-pink-500 animate-pulse" />
+              )}
+            </button>
+          )}
+
+          {/* Profile Menu */}
+          <div ref={profileMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsProfileMenuOpen((prev) => !prev)}
+              aria-label="Меню пользователя"
+              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-2xl bg-gray-900/90 border border-white/10 text-xs font-semibold text-gray-200 hover:text-white hover:border-purple-500/50 transition-colors"
+            >
+              <User className="w-4 h-4 text-purple-400" />
+              <span className="hidden sm:inline max-w-[80px] truncate">{user?.username}</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-gray-400 transition-transform ${
+                  isProfileMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {isProfileMenuOpen && (
+              <div className="absolute right-0 mt-2 w-56 z-30 bg-gray-900 border border-white/15 rounded-2xl shadow-2xl py-1.5 text-xs">
+                <div className="px-3.5 py-2 border-b border-white/10 text-gray-400">
+                  Вы вошли как <span className="text-white font-semibold">{user?.username}</span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsProfileMenuOpen(false);
+                    handleCopyInvite();
+                  }}
+                  className="w-full px-3.5 py-2.5 text-left text-gray-200 hover:bg-gray-800 flex items-center gap-2.5 transition-colors"
+                >
+                  <Share2 className="w-4 h-4 text-purple-400" />
+                  <span>Скопировать приглашение</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleClearSwipes}
+                  className="w-full px-3.5 py-2.5 text-left text-gray-200 hover:bg-gray-800 flex items-center gap-2.5 transition-colors"
+                >
+                  <RotateCcw className="w-4 h-4 text-gray-400" />
+                  <span>Очистить оценки</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsProfileMenuOpen(false);
+                    onLogout();
+                  }}
+                  className="w-full px-3.5 py-2.5 text-left text-gray-200 hover:bg-gray-800 flex items-center gap-2.5 transition-colors"
+                >
+                  <LogOut className="w-4 h-4 text-gray-400" />
+                  <span>Сменить пользователя</span>
+                </button>
+
+                <div className="my-1 border-t border-white/10" />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsProfileMenuOpen(false);
+                    onEndSession();
+                  }}
+                  className="w-full px-3.5 py-2.5 text-left text-red-400 hover:bg-red-500/10 flex items-center gap-2.5 transition-colors"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Завершить сессию</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
+        {/* Participants & Quick Invite */}
         <div className="flex items-center justify-between gap-2 px-1 text-xs">
           <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
             <Users className="w-3.5 h-3.5 text-purple-400 shrink-0" />
@@ -693,7 +973,7 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
                   className={`px-2 py-0.5 rounded-full border text-[11px] truncate max-w-[90px] ${
                     u.id === user?.id
                       ? 'bg-purple-500/20 border-purple-500/40 text-purple-200 font-semibold'
-                      : 'bg-gray-800 border-gray-700 text-gray-300'
+                      : 'bg-gray-900/80 border-white/10 text-gray-300'
                   }`}
                 >
                   {u.username}
@@ -707,7 +987,7 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
           <button
             type="button"
             onClick={handleCopyInvite}
-            className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-gray-800 border border-gray-700 text-gray-300 hover:text-white hover:border-purple-500/60 transition-colors text-[11px] font-medium"
+            className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-gray-900/80 border border-white/10 text-gray-300 hover:text-white hover:border-purple-500/60 transition-colors text-[11px] font-medium"
           >
             {copiedInvite ? (
               <>
@@ -722,16 +1002,40 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
             )}
           </button>
         </div>
+
+        {/* Mobile Active Filters Summary Strip */}
+        {activeTab === 'swipe' && (
+          <button
+            type="button"
+            onClick={() => setIsFiltersOpen(true)}
+            className="lg:hidden w-full flex items-center gap-1.5 overflow-x-auto px-1 py-0.5 text-left"
+          >
+            {summaryChips.map((chip) => (
+              <span
+                key={chip.key}
+                className={`shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-medium border ${
+                  chip.tone === 'red'
+                    ? 'bg-red-500/15 border-red-500/40 text-red-200'
+                    : chip.tone === 'purple'
+                      ? 'bg-purple-500/15 border-purple-500/35 text-purple-200'
+                      : 'bg-gray-900/80 border-white/10 text-gray-300'
+                }`}
+              >
+                {chip.label}
+              </span>
+            ))}
+          </button>
+        )}
       </div>
 
       {/* Inline Status Banners */}
       {actionError && (
-        <div className="w-full max-w-sm mb-3 px-4 py-2.5 rounded-xl bg-red-500/15 border border-red-500/40 text-red-300 text-xs text-center">
+        <div className="w-full max-w-sm lg:max-w-4xl mb-3 px-4 py-2.5 rounded-xl bg-red-500/15 border border-red-500/40 text-red-300 text-xs text-center">
           {actionError}
         </div>
       )}
       {undoMessage && (
-        <div className="w-full max-w-sm mb-3 px-4 py-2 rounded-xl bg-purple-500/15 border border-purple-500/40 text-purple-200 text-xs text-center">
+        <div className="w-full max-w-sm lg:max-w-4xl mb-3 px-4 py-2 rounded-xl bg-purple-500/15 border border-purple-500/40 text-purple-200 text-xs text-center">
           {undoMessage}
         </div>
       )}
@@ -745,18 +1049,33 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
           />
         </div>
       ) : (
-        <>
-          <div className="flex-1 flex flex-col items-center justify-center w-full max-w-sm mb-4">
+        <div className="flex-1 w-full max-w-sm lg:max-w-4xl lg:grid lg:grid-cols-[minmax(0,384px)_minmax(0,380px)] lg:gap-8 lg:items-start lg:justify-center">
+          {/* Left Column: Movie Card / Fixed-height Skeleton / Empty State */}
+          <div className="w-full flex flex-col items-center">
             {loading && !movie && (
-              <div className="flex items-center space-x-2 animate-pulse text-purple-400">
-                <div className="w-4 h-4 rounded-full bg-purple-400"></div>
-                <div className="w-4 h-4 rounded-full bg-purple-400"></div>
-                <div className="w-4 h-4 rounded-full bg-purple-400"></div>
+              <div className="bg-gray-900/95 rounded-3xl shadow-2xl overflow-hidden max-w-sm w-full border border-white/10 animate-pulse">
+                <div className="w-full aspect-[2/3] max-h-[48vh] sm:max-h-[460px] bg-gray-800/80" />
+                <div className="p-4 space-y-3">
+                  <div className="flex gap-2">
+                    <div className="h-5 w-16 rounded-full bg-gray-800" />
+                    <div className="h-5 w-20 rounded-full bg-gray-800" />
+                  </div>
+                  <div className="space-y-2">
+                    <div className="h-3.5 w-full rounded bg-gray-800" />
+                    <div className="h-3.5 w-5/6 rounded bg-gray-800" />
+                    <div className="h-3.5 w-2/3 rounded bg-gray-800" />
+                  </div>
+                  <div className="flex items-center justify-center gap-4 pt-3 border-t border-white/10">
+                    <div className="w-14 h-14 rounded-full bg-gray-800" />
+                    <div className="w-11 h-11 rounded-full bg-gray-800" />
+                    <div className="w-14 h-14 rounded-full bg-gray-800" />
+                  </div>
+                </div>
               </div>
             )}
 
             {error && !loading && !movie && (
-              <div className="text-gray-400 text-center bg-gray-800 p-8 rounded-2xl w-full border border-gray-700 shadow-xl">
+              <div className="text-gray-400 text-center bg-gray-900/90 p-8 rounded-3xl w-full border border-white/10 shadow-xl">
                 <div className="text-4xl mb-4">🎬</div>
                 <p>{error}</p>
                 <div className="flex flex-col gap-3 mt-6">
@@ -789,57 +1108,12 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
             )}
           </div>
 
-          <FiltersPanel
-            pendingMaxAge={pendingMaxAge}
-            onChangeMaxAge={handleChangeMaxAge}
-            onAdjustMaxAge={adjustMaxAge}
-            pendingMinRating={pendingMinRating}
-            onChangeMinRating={handleChangeMinRating}
-            pendingGenre={pendingGenre}
-            onToggleGenre={toggleGenre}
-            pendingCountries={pendingCountries}
-            onChangeCountries={setPendingCountries}
-            pendingCountriesMode={pendingCountriesMode}
-            onChangeCountriesMode={setPendingCountriesMode}
-            effectiveFilters={effectiveFilters}
-            partnerGenres={partnerGenres}
-            partnerCountries={partnerCountries}
-            partnerExcludedCountries={partnerExcludedCountries}
-            participants={participants}
-            hasPendingChanges={hasPendingChanges}
-            hasActiveOverrides={hasActiveOverrides}
-            onApply={applyFilters}
-            onReset={resetFilters}
-          />
-        </>
-      )}
-
-      {/* Footer room & session controls */}
-      <div className="w-full max-w-sm mt-8 pt-4 border-t border-gray-800 flex flex-col items-center gap-3 text-xs">
-        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
-          <button
-            type="button"
-            onClick={handleClearSwipes}
-            className="text-gray-400 hover:text-white underline transition-colors"
-          >
-            Очистить оценки
-          </button>
-          <button
-            type="button"
-            onClick={onLogout}
-            className="text-gray-400 hover:text-white underline transition-colors"
-          >
-            Сменить пользователя ({user?.username})
-          </button>
-          <button
-            type="button"
-            onClick={onEndSession}
-            className="text-red-400 hover:text-red-300 underline transition-colors"
-          >
-            Завершить сессию
-          </button>
+          {/* Right Column (Desktop Only): Sticky Filters Panel */}
+          <div className="hidden lg:block lg:sticky lg:top-4">
+            <FiltersPanel {...filterPanelProps} />
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

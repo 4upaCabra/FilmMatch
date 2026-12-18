@@ -24,7 +24,7 @@ export default function MatchesView({ matches, onBackToSwipe }) {
   }
 
   return (
-    <div className="w-full max-w-sm space-y-3">
+    <div className="w-full max-w-sm lg:max-w-3xl grid grid-cols-1 lg:grid-cols-2 gap-3">
       {matches.map((item) => {
         const movie = item.movie;
         if (!movie) return null;

@@ -85,8 +85,8 @@ export default function LoginScreen({ onLogin }) {
   };
 
   return (
-    <div className="min-h-screen bg-gray-900 flex flex-col items-center justify-center px-4 py-10">
-      <div className="bg-gray-800 p-8 rounded-3xl shadow-2xl max-w-sm w-full border border-gray-700 text-center">
+    <div className="min-h-screen bg-gray-950 bg-[radial-gradient(ellipse_at_top,_rgba(147,51,234,0.16),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(219,39,119,0.10),_transparent_50%)] flex flex-col items-center justify-center px-4 py-10">
+      <div className="bg-gray-900/90 backdrop-blur-sm p-8 rounded-3xl shadow-2xl max-w-sm w-full border border-white/10 text-center">
         <h1 className="text-4xl font-black text-transparent bg-clip-text bg-gradient-to-r from-purple-400 to-pink-600 mb-2">
           FilmMatch
         </h1>
@@ -160,8 +160,8 @@ export default function LoginScreen({ onLogin }) {
             {loading
               ? 'Подключение...'
               : mode === 'create'
-                ? 'СОЗДАТЬ И ВОЙТИ'
-                : 'ВОЙТИ В КОМНАТУ'}
+                ? 'Создать и войти'
+                : 'Войти в комнату'}
           </button>
         </form>
       </div>

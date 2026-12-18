@@ -92,7 +92,7 @@ export default function CountryMultiSelect({
               onClick={() => onChange([])}
               className="text-[11px] font-semibold text-gray-400 hover:text-white transition-colors mr-1"
             >
-              Сбросить
+              Очистить
             </button>
           )}
           <div className="inline-flex bg-gray-900 p-0.5 rounded-lg border border-gray-700">

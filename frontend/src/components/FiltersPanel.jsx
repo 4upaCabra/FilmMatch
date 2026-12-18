@@ -43,15 +43,16 @@ export default function FiltersPanel({
   hasActiveOverrides,
   onApply,
   onReset,
+  className = '',
 }) {
   return (
-    <div className="w-full max-w-sm flex flex-col items-center px-2 space-y-3 mt-4">
+    <div className={`w-full flex flex-col items-center space-y-3 ${className}`}>
       {/* Age Filter */}
       <div className="w-full bg-gray-800 p-4 rounded-xl border border-gray-700 shadow-md">
         <div className="flex items-center justify-between mb-3 text-gray-300">
           <div className="flex flex-col">
             <span className="text-sm font-medium">
-              свежесть <span className="text-purple-400 font-bold">{formatYears(pendingMaxAge)}</span>
+              Свежесть <span className="text-purple-400 font-bold">{formatYears(pendingMaxAge)}</span>
             </span>
             {participants > 1 && effectiveFilters.max_age !== pendingMaxAge && (
               <span className="text-[11px] text-pink-300">
@@ -137,15 +138,18 @@ export default function FiltersPanel({
       />
 
       {/* Genre Filter */}
-      <div className="w-full">
-        <div className="flex flex-wrap gap-2 justify-center">
+      <div className="w-full bg-gray-800 p-3.5 rounded-xl border border-gray-700 shadow-md">
+        <div className="flex items-center justify-between mb-2.5">
+          <span className="text-xs font-medium text-gray-300">Жанры</span>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
           <button
             type="button"
             onClick={() => onToggleGenre('')}
             className={`px-3 py-1.5 rounded-full text-[11px] font-bold border transition-all ${
               pendingGenre.length === 0
                 ? 'bg-purple-600 border-purple-500 text-white shadow-lg shadow-purple-500/30'
-                : 'bg-gray-800 border-gray-700 text-gray-400 hover:border-gray-500'
+                : 'bg-gray-900 border-gray-700 text-gray-400 hover:border-gray-500'
             }`}
           >
             Все жанры
@@ -164,7 +168,7 @@ export default function FiltersPanel({
                     ? 'bg-purple-600 border-purple-500 text-white shadow-lg shadow-purple-500/30'
                     : isPartner
                       ? 'bg-pink-600/30 border-pink-500 text-pink-200'
-                      : 'bg-gray-800 border-gray-700 text-gray-400 hover:border-gray-500'
+                      : 'bg-gray-900 border-gray-700 text-gray-400 hover:border-gray-500'
                 }`}
               >
                 {g}
@@ -173,7 +177,7 @@ export default function FiltersPanel({
           })}
         </div>
         {partnerGenres.length > 0 && (
-          <p className="text-[11px] text-pink-300/80 text-center mt-2">
+          <p className="text-[11px] text-pink-300/80 mt-2">
             Розовым отмечены жанры других участников — они объединяются с вашими
           </p>
         )}
@@ -185,13 +189,13 @@ export default function FiltersPanel({
           type="button"
           onClick={onApply}
           disabled={!hasPendingChanges}
-          className={`flex-1 py-3 rounded-xl font-bold transition-all ${
+          className={`flex-1 py-3 rounded-xl font-bold text-sm transition-all ${
             hasPendingChanges
-              ? 'bg-gradient-to-r from-purple-600 to-pink-600 text-white shadow-lg hover:shadow-purple-500/50 hover:scale-[1.02]'
+              ? 'bg-gradient-to-r from-purple-600 to-pink-600 text-white shadow-lg hover:shadow-purple-500/50 hover:scale-[1.01]'
               : 'bg-gray-700 text-gray-500 cursor-not-allowed'
           }`}
         >
-          ПРИМЕНИТЬ ФИЛЬТРЫ
+          Применить фильтры
         </button>
         {hasActiveOverrides && (
           <button
@@ -199,7 +203,7 @@ export default function FiltersPanel({
             onClick={onReset}
             className="px-4 py-3 rounded-xl text-xs font-bold bg-gray-800 border border-gray-700 text-gray-300 hover:text-white hover:border-gray-500 transition-colors"
           >
-            Сбросить
+            Сбросить все
           </button>
         )}
       </div>
