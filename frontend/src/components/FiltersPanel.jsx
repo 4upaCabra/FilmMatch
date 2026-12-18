@@ -1,4 +1,5 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import CountryMultiSelect from './CountryMultiSelect';
 
 const POPULAR_GENRES = [
   'Боевик', 'Приключения', 'Мультфильм', 'Комедия', 'Криминал',
@@ -29,8 +30,11 @@ export default function FiltersPanel({
   onChangeMinRating,
   pendingGenre,
   onToggleGenre,
+  pendingCountries,
+  onChangeCountries,
   effectiveFilters,
   partnerGenres,
+  partnerCountries,
   participants,
   hasPendingChanges,
   hasActiveOverrides,
@@ -118,6 +122,13 @@ export default function FiltersPanel({
           </div>
         </div>
       </div>
+
+      {/* Country Filter */}
+      <CountryMultiSelect
+        selected={pendingCountries}
+        partnerCountries={partnerCountries}
+        onChange={onChangeCountries}
+      />
 
       {/* Genre Filter */}
       <div className="w-full">

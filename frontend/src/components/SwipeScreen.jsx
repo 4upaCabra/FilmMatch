@@ -12,20 +12,30 @@ import {
 import MovieCard from './MovieCard';
 import MatchesView from './MatchesView';
 import FiltersPanel from './FiltersPanel';
+import { formatCountries } from '../utils/countries';
 
 const DEFAULT_MAX_AGE = 5;
 
-function sameGenres(a, b) {
-  const normA = [...new Set((a || []).map((g) => g.toLowerCase()))].sort();
-  const normB = [...new Set((b || []).map((g) => g.toLowerCase()))].sort();
+function sameNormalizedList(a, b, transform) {
+  const normA = [...new Set((a || []).map(transform))].sort();
+  const normB = [...new Set((b || []).map(transform))].sort();
   if (normA.length !== normB.length) return false;
   return normA.every((val, idx) => val === normB[idx]);
+}
+
+function sameGenres(a, b) {
+  return sameNormalizedList(a, b, (g) => g.toLowerCase());
+}
+
+function sameCodes(a, b) {
+  return sameNormalizedList(a, b, (c) => c.toUpperCase());
 }
 
 function makeEffectiveKey(eff) {
   if (!eff) return '';
   const genres = [...new Set((eff.genres || []).map((g) => g.toLowerCase()))].sort();
-  return `${eff.max_age ?? ''}|${eff.min_rating ?? ''}|${genres.join(',')}`;
+  const countries = [...new Set((eff.countries || []).map((c) => c.toUpperCase()))].sort();
+  return `${eff.max_age ?? ''}|${eff.min_rating ?? ''}|${genres.join(',')}|${countries.join(',')}`;
 }
 
 function movieMatchesEffective(movieObj, eff) {
@@ -41,6 +51,13 @@ function movieMatchesEffective(movieObj, eff) {
   if (effGenres.length > 0) {
     const movieGenres = (movieObj.genres || []).map((g) => g.toLowerCase());
     if (!effGenres.some((g) => movieGenres.includes(g))) {
+      return false;
+    }
+  }
+  const effCountries = (eff.countries || []).map((c) => c.toUpperCase());
+  if (effCountries.length > 0) {
+    const movieCountries = (movieObj.countries || []).map((c) => c.toUpperCase());
+    if (!effCountries.some((c) => movieCountries.includes(c))) {
       return false;
     }
   }
@@ -81,18 +98,22 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
   const [myMaxAge, setMyMaxAge] = useState(null);
   const [myMinRating, setMyMinRating] = useState(null);
   const [myGenres, setMyGenres] = useState([]);
+  const [myCountries, setMyCountries] = useState([]);
   const [effectiveFilters, setEffectiveFilters] = useState({
     max_age: DEFAULT_MAX_AGE,
     genres: [],
     min_rating: null,
+    countries: [],
   });
   const [partnerGenres, setPartnerGenres] = useState([]);
+  const [partnerCountries, setPartnerCountries] = useState([]);
   const [participants, setParticipants] = useState(1);
 
   // Pending filters (применяются по кнопке)
   const [pendingMaxAge, setPendingMaxAge] = useState(DEFAULT_MAX_AGE);
   const [pendingMinRating, setPendingMinRating] = useState(null);
   const [pendingGenre, setPendingGenre] = useState([]);
+  const [pendingCountries, setPendingCountries] = useState([]);
 
   const seenMatchIdsRef = useRef(loadSeenMatchIds(user?.room_id, user?.id));
   const effectiveKeyRef = useRef('');
@@ -110,11 +131,15 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
     pendingMaxAge !== (myMaxAge ?? effectiveFilters.max_age) ||
     pendingMinRating !== (myMinRating ?? effectiveFilters.min_rating ?? null) ||
     !sameGenres(pendingGenre, myGenres) ||
+    !sameCodes(pendingCountries, myCountries) ||
     (myMaxAge === null && dirtyAgeRef.current) ||
     (myMinRating === null && dirtyRatingRef.current);
 
   const hasActiveOverrides =
-    myMaxAge !== null || myMinRating !== null || myGenres.length > 0;
+    myMaxAge !== null ||
+    myMinRating !== null ||
+    myGenres.length > 0 ||
+    myCountries.length > 0;
 
   const currentMatch = matchQueue[0] || null;
 
@@ -164,19 +189,24 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
     const nextMyMaxAge = data?.my?.max_age ?? null;
     const nextMyMinRating = data?.my?.min_rating ?? null;
     const nextMyGenres = (data?.my?.genres || []).map((g) => g.toLowerCase());
+    const nextMyCountries = (data?.my?.countries || []).map((c) => c.toUpperCase());
     const nextEffective = data?.effective || {
       max_age: DEFAULT_MAX_AGE,
       genres: [],
       min_rating: null,
+      countries: [],
     };
     const nextPartnerGenres = (data?.partner_genres || []).map((g) => g.toLowerCase());
+    const nextPartnerCountries = (data?.partner_countries || []).map((c) => c.toUpperCase());
     const nextParticipants = data?.participants ?? 1;
 
     setMyMaxAge(nextMyMaxAge);
     setMyMinRating(nextMyMinRating);
     setMyGenres(nextMyGenres);
+    setMyCountries(nextMyCountries);
     setEffectiveFilters(nextEffective);
     setPartnerGenres(nextPartnerGenres);
+    setPartnerCountries(nextPartnerCountries);
     setParticipants(nextParticipants);
     effectiveKeyRef.current = makeEffectiveKey(nextEffective);
 
@@ -184,6 +214,7 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
       setPendingMaxAge(nextMyMaxAge ?? nextEffective.max_age);
       setPendingMinRating(nextMyMinRating ?? nextEffective.min_rating ?? null);
       setPendingGenre(nextMyGenres);
+      setPendingCountries(nextMyCountries);
       dirtyAgeRef.current = false;
       dirtyRatingRef.current = false;
     }
@@ -237,6 +268,7 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
         if (newKey !== effectiveKeyRef.current) {
           setEffectiveFilters(filtersData.effective);
           setPartnerGenres((filtersData.partner_genres || []).map((g) => g.toLowerCase()));
+          setPartnerCountries((filtersData.partner_countries || []).map((c) => c.toUpperCase()));
           setParticipants(filtersData.participants ?? 1);
           effectiveKeyRef.current = newKey;
 
@@ -255,6 +287,7 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
           }
         } else {
           setPartnerGenres((filtersData.partner_genres || []).map((g) => g.toLowerCase()));
+          setPartnerCountries((filtersData.partner_countries || []).map((c) => c.toUpperCase()));
           setParticipants(filtersData.participants ?? 1);
         }
       }
@@ -338,7 +371,12 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
   const applyFilters = async () => {
     setActionError('');
     try {
-      const data = await updateMyFilters(pendingMaxAge, pendingGenre, pendingMinRating);
+      const data = await updateMyFilters(
+        pendingMaxAge,
+        pendingGenre,
+        pendingMinRating,
+        pendingCountries
+      );
       applyFilterResponse(data, true);
       fetchMovie();
     } catch (err) {
@@ -350,7 +388,7 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
   const resetFilters = async () => {
     setActionError('');
     try {
-      const data = await updateMyFilters(null, [], null);
+      const data = await updateMyFilters(null, [], null, []);
       applyFilterResponse(data, true);
       fetchMovie();
     } catch (err) {
@@ -551,7 +589,20 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
               )}
             </div>
 
-            <h3 className="text-xl font-bold text-white mb-8">{currentMatch.movie.title}</h3>
+            <h3 className="text-xl font-bold text-white mb-1">{currentMatch.movie.title}</h3>
+            {(currentMatch.movie.year || currentMatch.movie.countries?.length > 0) && (
+              <p className="text-xs text-gray-400 mb-7">
+                {[
+                  currentMatch.movie.year ? String(currentMatch.movie.year) : '',
+                  formatCountries(currentMatch.movie.countries, 2),
+                ]
+                  .filter(Boolean)
+                  .join(' • ')}
+              </p>
+            )}
+            {!(currentMatch.movie.year || currentMatch.movie.countries?.length > 0) && (
+              <div className="mb-7" />
+            )}
 
             <button
               type="button"
@@ -714,8 +765,11 @@ export default function SwipeScreen({ user, onLogout, onEndSession }) {
             onChangeMinRating={handleChangeMinRating}
             pendingGenre={pendingGenre}
             onToggleGenre={toggleGenre}
+            pendingCountries={pendingCountries}
+            onChangeCountries={setPendingCountries}
             effectiveFilters={effectiveFilters}
             partnerGenres={partnerGenres}
+            partnerCountries={partnerCountries}
             participants={participants}
             hasPendingChanges={hasPendingChanges}
             hasActiveOverrides={hasActiveOverrides}

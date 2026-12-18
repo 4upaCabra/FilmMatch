@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
+import { formatCountries } from '../utils/countries';
 
 const SWIPE_THRESHOLD = 110;
 const LOCK_THRESHOLD = 14;
@@ -40,6 +41,12 @@ export default function MovieCard({
 
   const description = movie.description || '';
   const isLongDescription = description.length > 180;
+  const formattedCountries = formatCountries(movie.countries, 3);
+  const metaParts = [
+    movie.year ? String(movie.year) : '',
+    formattedCountries,
+  ].filter(Boolean);
+  const metaLine = metaParts.length > 0 ? metaParts.join(' • ') : 'Год неизвестен';
   const tmdbUrl = movie.tmdb_id
     ? `https://www.themoviedb.org/movie/${movie.tmdb_id}`
     : null;
@@ -182,9 +189,7 @@ export default function MovieCard({
           <h2 className="text-xl leading-tight font-bold bg-clip-text text-transparent bg-gradient-to-r from-purple-400 to-pink-600">
             {movie.title}
           </h2>
-          <p className="text-gray-400 text-sm mt-0.5">
-            {movie.year ? movie.year : 'Год неизвестен'}
-          </p>
+          <p className="text-gray-400 text-sm mt-0.5">{metaLine}</p>
         </div>
 
         {description && (

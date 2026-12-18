@@ -20,6 +20,9 @@ def client(db_session, monkeypatch):
     async def fake_discover_movies(*_args, **_kwargs):
         return []
 
+    async def fake_movie_countries(*_args, **_kwargs):
+        return ["US"]
+
     async def fake_populate(*_args, **_kwargs):
         return 0
 
@@ -27,6 +30,7 @@ def client(db_session, monkeypatch):
     monkeypatch.setattr(tmdb, "close_client", noop_async)
     monkeypatch.setattr(tmdb, "fetch_genres", fake_genres)
     monkeypatch.setattr(tmdb, "fetch_discover_movies", fake_discover_movies)
+    monkeypatch.setattr(tmdb, "fetch_movie_countries", fake_movie_countries)
     monkeypatch.setattr(crud, "populate_discover_movies", fake_populate)
     monkeypatch.setattr(crud, "populate_discover_batch", fake_populate)
 
@@ -48,6 +52,7 @@ def _seed_movies(db_session):
             title="Новый хит",
             year=2025,
             genres=["комедия", "драма"],
+            countries=["FR", "US"],
             rating=8.2,
             poster_url="https://example.com/101.jpg",
             description="Описание нового хита",
@@ -57,6 +62,7 @@ def _seed_movies(db_session):
             title="Средний боевик",
             year=2024,
             genres=["боевик"],
+            countries=["US"],
             rating=6.5,
             poster_url="https://example.com/102.jpg",
             description="Описание боевика",
@@ -66,6 +72,7 @@ def _seed_movies(db_session):
             title="Старая классика",
             year=2010,
             genres=["драма"],
+            countries=["RU"],
             rating=8.5,
             poster_url="https://example.com/103.jpg",
             description="Описание классики",
@@ -125,18 +132,19 @@ def test_joint_filters_matching_undo_and_room_state(client, db_session):
     assert init_state.json()["filters"]["effective"]["min_rating"] is None
     assert [u["username"] for u in init_state.json()["users"]] == ["Alice", "Bob"]
 
-    # Alice sets min_rating=7.0, max_age=10, genres=["драма"]
+    # Alice sets min_rating=7.0, max_age=10, genres=["драма"], countries=["fr"]
     upd_a = client.put(
         "/users/me/filters",
-        json={"max_age": 10, "genres": ["драма"], "min_rating": 7.0},
+        json={"max_age": 10, "genres": ["драма"], "min_rating": 7.0, "countries": ["fr"]},
         headers=alice_h,
     )
     assert upd_a.status_code == 200
 
-    # Bob sets max_age=3, min_rating=8.0, genres=["комедия"] -> effective max_age=3, min_rating=8.0
+    # Bob sets max_age=3, min_rating=8.0, genres=["комедия"], countries=["us"]
+    # -> effective max_age=3, min_rating=8.0, countries=["FR", "US"]
     upd_b = client.put(
         "/users/me/filters",
-        json={"max_age": 3, "genres": ["комедия"], "min_rating": 8.0},
+        json={"max_age": 3, "genres": ["комедия"], "min_rating": 8.0, "countries": ["us"]},
         headers=bob_h,
     )
     assert upd_b.status_code == 200
@@ -144,11 +152,14 @@ def test_joint_filters_matching_undo_and_room_state(client, db_session):
     assert eff["max_age"] == 3
     assert eff["min_rating"] == 8.0
     assert eff["genres"] == ["драма", "комедия"]
+    assert eff["countries"] == ["FR", "US"]
+    assert upd_b.json()["partner_countries"] == ["FR"]
 
-    # Only "Новый хит" (year=2025, rating=8.2) satisfies effective filters
+    # Only "Новый хит" (year=2025, rating=8.2, countries=["FR", "US"]) satisfies effective filters
     nxt = client.get("/movies/next", headers=alice_h)
     assert nxt.status_code == 200
     assert nxt.json()["id"] == movies[0].id
+    assert nxt.json()["countries"] == ["FR", "US"]
 
     # Carl in another room likes movie[0] -> does NOT match Alice
     client.post("/swipe", json={"movie_id": movies[0].id, "is_liked": True}, headers=carl_h)
@@ -165,11 +176,14 @@ def test_joint_filters_matching_undo_and_room_state(client, db_session):
     assert swipe_b.status_code == 200
     assert swipe_b.json()["is_match"] is True
 
-    # Unified room state reflects the match
+    # Unified room state reflects the match and country filters
     state_a = client.get("/room/state", headers=alice_h).json()
     assert len(state_a["matches"]) == 1
     assert state_a["matches"][0]["movie"]["id"] == movies[0].id
+    assert state_a["matches"][0]["movie"]["countries"] == ["FR", "US"]
     assert state_a["matches"][0]["matched_with"] == ["Bob"]
+    assert state_a["filters"]["effective"]["countries"] == ["FR", "US"]
+    assert state_a["filters"]["partner_countries"] == ["US"]
 
     # Undo Bob's swipe removes the match and returns the movie
     undo = client.delete("/swipes/last", headers=bob_h)

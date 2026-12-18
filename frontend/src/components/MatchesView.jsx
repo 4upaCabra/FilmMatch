@@ -1,4 +1,5 @@
 import { ExternalLink, Film, Star, Users } from 'lucide-react';
+import { formatCountries } from '../utils/countries';
 
 export default function MatchesView({ matches, onBackToSwipe }) {
   if (!matches || matches.length === 0) {
@@ -33,6 +34,7 @@ export default function MatchesView({ matches, onBackToSwipe }) {
           : null;
         const kpQuery = movie.year ? `${movie.title} ${movie.year}` : movie.title;
         const kinopoiskUrl = `https://www.kinopoisk.ru/index.php?kp_query=${encodeURIComponent(kpQuery)}`;
+        const countriesText = formatCountries(movie.countries, 2);
 
         return (
           <div
@@ -58,6 +60,7 @@ export default function MatchesView({ matches, onBackToSwipe }) {
                 </h3>
                 <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-gray-400">
                   {movie.year && <span>{movie.year}</span>}
+                  {countriesText && <span className="truncate">{countriesText}</span>}
                   {movie.rating != null && movie.rating > 0 && (
                     <span className="inline-flex items-center gap-1 text-yellow-300 font-medium">
                       <Star className="w-3 h-3 fill-yellow-300 text-yellow-300" />

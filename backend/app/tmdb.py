@@ -129,6 +129,7 @@ async def fetch_discover_movies(
     genre_ids: Optional[list[int]] = None,
     genre_mode: str = "or",
     min_rating: Optional[float] = None,
+    origin_countries: Optional[list[str]] = None,
 ) -> list:
     params: dict = {
         "language": "ru-RU",
@@ -144,9 +145,32 @@ async def fetch_discover_movies(
     if min_rating is not None and min_rating > 0:
         params["vote_average.gte"] = round(min_rating, 1)
         params["vote_count.gte"] = 50
+    if origin_countries:
+        params["with_origin_country"] = "|".join(origin_countries)
 
     data = await _fetch_from_tmdb("/discover/movie", params)
     return data.get("results", [])
+
+
+async def fetch_movie_countries(tmdb_id: int) -> Optional[list[str]]:
+    data = await _fetch_from_tmdb(f"/movie/{tmdb_id}", {"language": "ru-RU"})
+    if not data:
+        return None
+    raw = data.get("origin_country") or []
+    if not raw:
+        raw = [
+            c.get("iso_3166_1")
+            for c in (data.get("production_countries") or [])
+            if isinstance(c, dict) and c.get("iso_3166_1")
+        ]
+    normalized = sorted(
+        {
+            code.strip().upper()
+            for code in raw
+            if isinstance(code, str) and len(code.strip()) == 2 and code.strip().isalpha() and code.strip().isascii()
+        }
+    )
+    return normalized
 
 
 async def fetch_genres() -> dict[int, str]:

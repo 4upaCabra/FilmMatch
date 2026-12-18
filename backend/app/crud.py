@@ -146,18 +146,37 @@ def _normalize_genres(genres: Optional[Union[str, List[str]]]) -> list[str]:
     return [g.strip().lower() for g in raw if g and g.strip()]
 
 
+def _normalize_countries(countries: Optional[Union[str, List[str]]]) -> list[str]:
+    if not countries:
+        return []
+    raw = [countries] if isinstance(countries, str) else list(countries)
+    result: set[str] = set()
+    for c in raw:
+        if not isinstance(c, str):
+            continue
+        code = c.strip().upper()
+        if len(code) == 2 and code.isalpha() and code.isascii():
+            result.add(code)
+    return sorted(result)
+
+
 def _make_discover_key(
     min_year: Optional[int] = None,
     genres_list: Optional[list[str]] = None,
     genre_mode: str = "or",
     min_rating: Optional[float] = None,
+    countries_list: Optional[list[str]] = None,
 ) -> str:
     normalized = sorted(set(genres_list or []))
     rating_part = f"{min_rating:.1f}" if min_rating is not None and min_rating > 0 else ""
-    if min_year is None and not normalized and not rating_part:
+    countries_part = ",".join(sorted(set(countries_list or [])))
+    if min_year is None and not normalized and not rating_part and not countries_part:
         return "general"
     prefix = "and" if genre_mode == "and" else "filter"
-    return f"{prefix}:{min_year or ''}:{','.join(normalized)}:{rating_part}"
+    base = f"{prefix}:{min_year or ''}:{','.join(normalized)}:{rating_part}"
+    if countries_part:
+        return f"{base}:{countries_part}"
+    return base
 
 
 def _get_next_discover_page(db: Session, key: str) -> int:
@@ -188,8 +207,8 @@ def _save_movies_to_db(
         return 0
 
     unique_items: list[dict] = []
-    seen_tmdb_ids: set[int] = set()
-    seen_titles: set[tuple[str, Optional[int]]] = set()
+    items_by_tmdb_id: dict[int, dict] = {}
+    items_by_title: dict[tuple[str, Optional[int]], dict] = {}
 
     for item in all_results:
         title = (item.get("title") or "").strip()
@@ -201,25 +220,37 @@ def _save_movies_to_db(
         if len(release_date) >= 4 and release_date[:4].isdigit():
             year = int(release_date[:4])
 
+        item_countries = set(_normalize_countries(item.get("origin_country") or [])) | set(
+            _normalize_countries(item.get("_inferred_countries") or [])
+        )
+
         tmdb_id = item.get("id")
         if tmdb_id is not None:
-            if tmdb_id in seen_tmdb_ids:
+            existing_item = items_by_tmdb_id.get(tmdb_id)
+            if existing_item is not None:
+                existing_item["_parsed_countries"].update(item_countries)
                 continue
-            seen_tmdb_ids.add(tmdb_id)
         else:
             key = (title, year)
-            if key in seen_titles:
+            existing_item = items_by_title.get(key)
+            if existing_item is not None:
+                existing_item["_parsed_countries"].update(item_countries)
                 continue
-            seen_titles.add(key)
 
         item_copy = dict(item)
         item_copy["_parsed_title"] = title
         item_copy["_parsed_year"] = year
+        item_copy["_parsed_countries"] = item_countries
         unique_items.append(item_copy)
+        if tmdb_id is not None:
+            items_by_tmdb_id[tmdb_id] = item_copy
+        else:
+            items_by_title[(title, year)] = item_copy
 
     if not unique_items:
         return 0
 
+    seen_tmdb_ids = set(items_by_tmdb_id.keys())
     existing_by_tmdb_id: dict[int, models.Movie] = {}
     if seen_tmdb_ids:
         for m in db.query(models.Movie).filter(models.Movie.tmdb_id.in_(seen_tmdb_ids)).all():
@@ -238,6 +269,7 @@ def _save_movies_to_db(
     for item in unique_items:
         title = item["_parsed_title"]
         year = item["_parsed_year"]
+        parsed_countries = item["_parsed_countries"]
         tmdb_id = item.get("id")
         genre_ids = item.get("genre_ids", [])
         genre_names = [genre_map[gid].lower() for gid in genre_ids if gid in genre_map]
@@ -258,6 +290,7 @@ def _save_movies_to_db(
                     "title": title,
                     "year": year,
                     "genres": genre_names,
+                    "countries": sorted(parsed_countries) if parsed_countries else None,
                     "poster_url": poster_url,
                     "rating": item.get("vote_average"),
                     "description": item.get("overview"),
@@ -277,6 +310,11 @@ def _save_movies_to_db(
             if not exists.genres and genre_names:
                 exists.genres = genre_names
                 dirty = True
+            if parsed_countries:
+                merged_countries = sorted(set(exists.countries or []) | parsed_countries)
+                if exists.countries != merged_countries:
+                    exists.countries = merged_countries
+                    dirty = True
 
     inserted_count = 0
     if new_rows:
@@ -302,8 +340,14 @@ async def _fetch_tmdb_page(
     genre_map: dict[int, str],
     genre_mode: str = "or",
     min_rating: Optional[float] = None,
+    countries_list: Optional[list[str]] = None,
 ) -> list[dict]:
-    if min_year is not None or genres_list or (min_rating is not None and min_rating > 0):
+    if (
+        min_year is not None
+        or genres_list
+        or (min_rating is not None and min_rating > 0)
+        or countries_list
+    ):
         genre_ids: Optional[list[int]] = None
         if genres_list:
             reverse_genre_map = {name.lower(): gid for gid, name in genre_map.items()}
@@ -314,6 +358,39 @@ async def _fetch_tmdb_page(
                 or (genre_mode == "and" and len(genre_ids) != len(unique_genres))
             ):
                 return []
+
+        if countries_list:
+            per_country_lists: list[list[dict]] = []
+            for idx in range(0, len(countries_list), 5):
+                chunk = countries_list[idx : idx + 5]
+                chunk_results = await asyncio.gather(
+                    *[
+                        tmdb.fetch_discover_movies(
+                            page=page,
+                            min_year=min_year,
+                            genre_ids=genre_ids,
+                            genre_mode=genre_mode,
+                            min_rating=min_rating,
+                            origin_countries=[code],
+                        )
+                        for code in chunk
+                    ]
+                )
+                for code, items in zip(chunk, chunk_results):
+                    tagged = []
+                    for item in items:
+                        copy_item = dict(item)
+                        copy_item["_inferred_countries"] = [code]
+                        tagged.append(copy_item)
+                    per_country_lists.append(tagged)
+
+            interleaved: list[dict] = []
+            for row_group in itertools.zip_longest(*per_country_lists):
+                for item in row_group:
+                    if item is not None:
+                        interleaved.append(item)
+            return interleaved
+
         return await tmdb.fetch_discover_movies(
             page=page,
             min_year=min_year,
@@ -338,9 +415,11 @@ async def populate_discover_movies(
     genres: Optional[Union[str, List[str]]] = None,
     genre_mode: str = "or",
     min_rating: Optional[float] = None,
+    countries: Optional[Union[str, List[str]]] = None,
 ) -> int:
     """Fetch movies from TMDB and add new ones to DB."""
     genres_list = _normalize_genres(genres)
+    countries_list = _normalize_countries(countries)
     genre_map = await tmdb.fetch_genres()
     all_results = await _fetch_tmdb_page(
         page,
@@ -349,6 +428,7 @@ async def populate_discover_movies(
         genre_map,
         genre_mode=genre_mode,
         min_rating=min_rating,
+        countries_list=countries_list,
     )
     return _save_movies_to_db(db, all_results, genre_map)
 
@@ -360,9 +440,16 @@ async def discover_next_pages(
     min_year: Optional[int] = None,
     genres: Optional[Union[str, List[str]]] = None,
     min_rating: Optional[float] = None,
+    countries: Optional[Union[str, List[str]]] = None,
 ) -> dict:
     genres_list = _normalize_genres(genres)
-    key = _make_discover_key(min_year, genres_list, min_rating=min_rating)
+    countries_list = _normalize_countries(countries)
+    key = _make_discover_key(
+        min_year,
+        genres_list,
+        min_rating=min_rating,
+        countries_list=countries_list,
+    )
     start_page = page if page is not None else _get_next_discover_page(db, key)
 
     if start_page > TMDB_MAX_PAGE:
@@ -387,6 +474,7 @@ async def discover_next_pages(
             genres_list,
             genre_map,
             min_rating=min_rating,
+            countries_list=countries_list,
         )
         if not results:
             exhausted = True
@@ -416,10 +504,18 @@ async def populate_discover_batch(
     db_session=None,
     genre_mode: str = "or",
     min_rating: Optional[float] = None,
+    countries: Optional[Union[str, List[str]]] = None,
 ) -> int:
     """Загрузить несколько страниц фильмов из TMDB в фоне."""
     genres_list = _normalize_genres(genres)
-    key = _make_discover_key(min_year, genres_list, genre_mode=genre_mode, min_rating=min_rating)
+    countries_list = _normalize_countries(countries)
+    key = _make_discover_key(
+        min_year,
+        genres_list,
+        genre_mode=genre_mode,
+        min_rating=min_rating,
+        countries_list=countries_list,
+    )
     if key in _running_discover_keys:
         return 0
 
@@ -454,6 +550,7 @@ async def populate_discover_batch(
                 genre_map,
                 genre_mode=genre_mode,
                 min_rating=min_rating,
+                countries_list=countries_list,
             )
             if not results:
                 exhausted = True
@@ -542,6 +639,21 @@ def _build_intersection_genre_combos(
     return combos
 
 
+def get_active_country_groups(db: Session, room_id: int) -> list[list[str]]:
+    """Собрать уникальные непустые наборы стран от пользователей комнаты."""
+    users = db.query(models.User).filter(models.User.room_id == room_id).all()
+    seen_keys: set[tuple[str, ...]] = set()
+    unique_groups: list[list[str]] = []
+    for u in users:
+        norm = _normalize_countries(u.filter_countries)
+        if norm:
+            tkey = tuple(norm)
+            if tkey not in seen_keys:
+                seen_keys.add(tkey)
+                unique_groups.append(norm)
+    return unique_groups
+
+
 async def get_next_movie(
     db: Session,
     user_id: int,
@@ -551,6 +663,8 @@ async def get_next_movie(
     genre_groups: Optional[list[list[str]]] = None,
     my_genres: Optional[List[str]] = None,
     min_rating: Optional[float] = None,
+    countries: Optional[Union[str, List[str]]] = None,
+    country_groups: Optional[list[list[str]]] = None,
 ) -> Optional[models.Movie]:
     query = db.query(models.Movie)
 
@@ -576,6 +690,11 @@ async def get_next_movie(
         genre_filters = [models.Movie.genres.any(g) for g in genres_list]
         query = query.filter(or_(*genre_filters))
 
+    countries_list = _normalize_countries(countries)
+    if countries_list:
+        country_filters = [models.Movie.countries.any(c) for c in countries_list]
+        query = query.filter(or_(*country_filters))
+
     normalized_groups: list[list[str]] = []
     if genre_groups:
         for grp in genre_groups:
@@ -587,6 +706,19 @@ async def get_next_movie(
     if len(normalized_groups) >= 2:
         intersection_expr = and_(
             *[or_(*[models.Movie.genres.any(g) for g in grp]) for grp in normalized_groups]
+        )
+
+    normalized_country_groups: list[list[str]] = []
+    if country_groups:
+        for grp in country_groups:
+            norm_grp = _normalize_countries(grp)
+            if norm_grp:
+                normalized_country_groups.append(norm_grp)
+
+    country_intersection_expr = None
+    if len(normalized_country_groups) >= 2:
+        country_intersection_expr = and_(
+            *[or_(*[models.Movie.countries.any(c) for c in grp]) for grp in normalized_country_groups]
         )
 
     now_mono = time.monotonic()
@@ -601,6 +733,7 @@ async def get_next_movie(
                 combo,
                 genre_mode="and",
                 min_rating=min_rating,
+                countries_list=countries_list,
             )
             if (
                 candidate_key not in _running_discover_keys
@@ -620,6 +753,7 @@ async def get_next_movie(
                     genres=available_combo,
                     genre_mode="and",
                     min_rating=min_rating,
+                    countries=countries_list,
                 )
                 _set_next_discover_page(db, available_key, next_and_page + 1)
                 if added_and == 0:
@@ -637,6 +771,7 @@ async def get_next_movie(
                     db_session=SessionLocal,
                     genre_mode="and",
                     min_rating=min_rating,
+                    countries=countries_list,
                 )
             )
             _background_tasks.add(and_task)
@@ -659,19 +794,52 @@ async def get_next_movie(
     if intersection_expr is not None:
         order_clauses.append(case((and_(partner_liked_exists, intersection_expr), 0), else_=1))
         order_clauses.append(case((intersection_expr, 0), else_=1))
+        if country_intersection_expr is not None:
+            order_clauses.append(case((country_intersection_expr, 0), else_=1))
         order_clauses.append(case((partner_liked_exists, 0), else_=1))
         if my_genres_norm:
             order_clauses.append(
                 case((or_(*[models.Movie.genres.any(g) for g in my_genres_norm]), 0), else_=1)
             )
     else:
+        if country_intersection_expr is not None:
+            order_clauses.append(case((and_(partner_liked_exists, country_intersection_expr), 0), else_=1))
+            order_clauses.append(case((country_intersection_expr, 0), else_=1))
         order_clauses.append(case((partner_liked_exists, 0), else_=1))
     order_clauses.append(models.Movie.id)
 
     movie = query.order_by(*order_clauses).first()
 
+    key = _make_discover_key(
+        min_year,
+        genres_list,
+        min_rating=min_rating,
+        countries_list=countries_list,
+    )
+    now_mono = time.monotonic()
+    if (
+        movie is None
+        and key not in _running_discover_keys
+        and now_mono >= _discover_cooldowns.get(key, 0.0)
+    ):
+        next_page = _get_next_discover_page(db, key)
+        if next_page <= TMDB_MAX_PAGE:
+            added_sync = await populate_discover_movies(
+                db,
+                page=next_page,
+                min_year=min_year,
+                genres=genres_list,
+                min_rating=min_rating,
+                countries=countries_list,
+            )
+            _set_next_discover_page(db, key, next_page + 1)
+            if added_sync == 0:
+                _discover_cooldowns[key] = time.monotonic() + DISCOVER_COOLDOWN_SECONDS
+            movie = query.order_by(*order_clauses).first()
+        else:
+            _discover_cooldowns[key] = time.monotonic() + DISCOVER_COOLDOWN_SECONDS
+
     count = query.limit(20).count()
-    key = _make_discover_key(min_year, genres_list, min_rating=min_rating)
     now_mono = time.monotonic()
     if (
         count < 20
@@ -687,13 +855,19 @@ async def get_next_movie(
                 genres=genres_list,
                 db_session=SessionLocal,
                 min_rating=min_rating,
+                countries=countries_list,
             )
         )
         _background_tasks.add(task)
         task.add_done_callback(_background_tasks.discard)
 
     if my_genres_norm:
-        my_key = _make_discover_key(min_year, my_genres_norm, min_rating=min_rating)
+        my_key = _make_discover_key(
+            min_year,
+            my_genres_norm,
+            min_rating=min_rating,
+            countries_list=countries_list,
+        )
         my_count = (
             query.filter(or_(*[models.Movie.genres.any(g) for g in my_genres_norm]))
             .limit(10)
@@ -713,6 +887,7 @@ async def get_next_movie(
                     genres=my_genres_norm,
                     db_session=SessionLocal,
                     min_rating=min_rating,
+                    countries=countries_list,
                 )
             )
             _background_tasks.add(my_task)
@@ -722,6 +897,13 @@ async def get_next_movie(
         poster_url = await tmdb.fetch_poster_url(movie.title, movie.year)
         if poster_url:
             movie.poster_url = poster_url
+            db.commit()
+            db.refresh(movie)
+
+    if movie and movie.countries is None and movie.tmdb_id:
+        fetched_countries = await tmdb.fetch_movie_countries(movie.tmdb_id)
+        if fetched_countries is not None:
+            movie.countries = fetched_countries
             db.commit()
             db.refresh(movie)
 
@@ -842,13 +1024,14 @@ def undo_last_swipe(db: Session, user_id: int) -> Optional[dict]:
 
 
 def get_effective_filters(db: Session, user_id: int, room_id: int) -> dict:
-    """Объединить фильтры участников комнаты: min по свежести, max по рейтингу, union по жанрам."""
+    """Объединить фильтры участников комнаты: min по свежести, max по рейтингу, union по жанрам и странам."""
     users = db.query(models.User).filter(models.User.room_id == room_id).all()
     me = next((u for u in users if u.id == user_id), None)
 
     my_max_age = me.filter_max_age if me else None
     my_min_rating = me.filter_min_rating if me else None
     my_genre_set = set(_normalize_genres(me.filter_genres if me else None))
+    my_country_set = set(_normalize_countries(me.filter_countries if me else None))
 
     all_max_ages = [u.filter_max_age for u in users if u.filter_max_age is not None]
     effective_max_age = min(all_max_ages) if all_max_ages else DEFAULT_MAX_AGE
@@ -857,25 +1040,33 @@ def get_effective_filters(db: Session, user_id: int, room_id: int) -> dict:
     effective_min_rating = max(all_min_ratings) if all_min_ratings else None
 
     other_genre_set: set[str] = set()
+    other_country_set: set[str] = set()
     for u in users:
         if u.id != user_id:
             other_genre_set.update(_normalize_genres(u.filter_genres))
+            other_country_set.update(_normalize_countries(u.filter_countries))
 
     effective_genres = sorted(my_genre_set | other_genre_set)
     partner_genres = sorted(other_genre_set - my_genre_set)
+
+    effective_countries = sorted(my_country_set | other_country_set)
+    partner_countries = sorted(other_country_set - my_country_set)
 
     return {
         "my": {
             "max_age": my_max_age,
             "genres": sorted(my_genre_set),
             "min_rating": my_min_rating,
+            "countries": sorted(my_country_set),
         },
         "effective": {
             "max_age": effective_max_age,
             "genres": effective_genres,
             "min_rating": effective_min_rating,
+            "countries": effective_countries,
         },
         "partner_genres": partner_genres,
+        "partner_countries": partner_countries,
         "participants": len(users),
     }
 
@@ -887,6 +1078,7 @@ def update_user_filters(
     max_age: Optional[int],
     genres: List[str],
     min_rating: Optional[float] = None,
+    countries: Optional[List[str]] = None,
 ) -> dict:
     """Сохранить фильтры текущего пользователя и вернуть обновлённое объединение по комнате."""
     user = get_user(db, user_id)
@@ -894,5 +1086,6 @@ def update_user_filters(
         user.filter_max_age = max_age
         user.filter_genres = sorted(set(_normalize_genres(genres)))
         user.filter_min_rating = min_rating
+        user.filter_countries = _normalize_countries(countries)
         db.commit()
     return get_effective_filters(db, user_id, room_id)

@@ -32,6 +32,7 @@ class User(Base):
     filter_max_age = Column(Integer, nullable=True)
     filter_genres = Column(ARRAY(String), nullable=True)
     filter_min_rating = Column(Float, nullable=True)
+    filter_countries = Column(ARRAY(String), nullable=True)
 
     room = relationship("Room", back_populates="users")
     swipes = relationship("Swipe", back_populates="user", cascade="all, delete-orphan")
@@ -45,6 +46,7 @@ class Movie(Base):
     title = Column(String, nullable=False)
     year = Column(Integer, nullable=True)
     genres = Column(ARRAY(String), nullable=True)
+    countries = Column(ARRAY(String), nullable=True)
     tags = Column(ARRAY(String), nullable=True)
     rating = Column(Float, nullable=True)
     poster_url = Column(String, nullable=True)

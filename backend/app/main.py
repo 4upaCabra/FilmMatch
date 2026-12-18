@@ -158,6 +158,7 @@ async def get_next_movie(
     max_age: Optional[int] = Query(default=None, ge=0, le=150),
     genre: Optional[List[str]] = Query(default=None),
     min_rating: Optional[float] = Query(default=None, ge=0.0, le=10.0),
+    country: Optional[List[str]] = Query(default=None),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
@@ -184,8 +185,10 @@ async def get_next_movie(
         target_min_rating = eff_min_rating if eff_min_rating is not None else min_rating
 
     target_genres = filters_state["effective"]["genres"] or genre
+    target_countries = filters_state["effective"].get("countries") or country
     min_year = datetime.now(timezone.utc).year - target_max_age
     genre_groups = crud.get_active_genre_groups(db, current_user.room_id)
+    country_groups = crud.get_active_country_groups(db, current_user.room_id)
 
     movie = await crud.get_next_movie(
         db,
@@ -196,6 +199,8 @@ async def get_next_movie(
         genre_groups=genre_groups,
         my_genres=filters_state["my"]["genres"],
         min_rating=target_min_rating,
+        countries=target_countries,
+        country_groups=country_groups,
     )
     if not movie:
         raise HTTPException(status_code=404, detail="No movies left to swipe!")
@@ -209,6 +214,7 @@ async def discover_movies(
     max_age: Optional[int] = Query(default=None, ge=0, le=150),
     genre: Optional[List[str]] = Query(default=None),
     min_rating: Optional[float] = Query(default=None, ge=0.0, le=10.0),
+    country: Optional[List[str]] = Query(default=None),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
@@ -221,11 +227,18 @@ async def discover_movies(
     target_max_age = max_age
     target_genres = genre
     target_min_rating = min_rating
-    if target_max_age is None and target_genres is None and target_min_rating is None:
+    target_countries = country
+    if (
+        target_max_age is None
+        and target_genres is None
+        and target_min_rating is None
+        and target_countries is None
+    ):
         filters_state = crud.get_effective_filters(db, current_user.id, current_user.room_id)
         target_max_age = filters_state["effective"]["max_age"]
         target_genres = filters_state["effective"]["genres"] or None
         target_min_rating = filters_state["effective"].get("min_rating")
+        target_countries = filters_state["effective"].get("countries") or None
 
     min_year = None
     if target_max_age is not None:
@@ -238,6 +251,7 @@ async def discover_movies(
         min_year=min_year,
         genres=target_genres,
         min_rating=target_min_rating,
+        countries=target_countries,
     )
     return {
         "message": f"Added {result['added']} new movies",
@@ -361,4 +375,5 @@ def update_my_filters(
         max_age=filters.max_age,
         genres=filters.genres,
         min_rating=filters.min_rating,
+        countries=filters.countries,
     )

@@ -40,13 +40,16 @@ export const joinRoom = async (pin, username) => {
   return response.data;
 };
 
-export const getNextMovie = async (maxAge, genre, minRating) => {
+export const getNextMovie = async (maxAge, genre, minRating, country) => {
   const params = {};
   if (maxAge != null) params.max_age = maxAge;
   if (Array.isArray(genre) ? genre.length > 0 : genre != null) {
     params.genre = genre;
   }
   if (minRating != null) params.min_rating = minRating;
+  if (Array.isArray(country) ? country.length > 0 : country != null) {
+    params.country = country;
+  }
   const response = await api.get('/movies/next', {
     params,
     paramsSerializer: {
@@ -84,11 +87,12 @@ export const getFilters = async () => {
   return response.data;
 };
 
-export const updateMyFilters = async (maxAge, genres, minRating = null) => {
+export const updateMyFilters = async (maxAge, genres, minRating = null, countries = []) => {
   const response = await api.put('/users/me/filters', {
     max_age: maxAge,
     genres,
     min_rating: minRating ?? null,
+    countries: countries ?? [],
   });
   return response.data;
 };
@@ -110,6 +114,7 @@ export const discoverMovies = async (options = {}) => {
     if (options.genre != null) params.genre = options.genre;
     const minRating = options.minRating ?? options.min_rating;
     if (minRating != null) params.min_rating = minRating;
+    if (options.country != null) params.country = options.country;
   }
   const response = await api.post('/movies/discover', null, {
     params,

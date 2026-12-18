@@ -113,6 +113,10 @@ def test_make_discover_key_and_helpers():
     aware = datetime(2025, 1, 2, 15, 0, tzinfo=timezone(timedelta(hours=3)))
     assert crud._as_utc_dt(naive) == crud._as_utc_dt(aware)
     assert crud._normalize_genres([" Драма ", "", "Комедия"]) == ["драма", "комедия"]
+    assert crud._normalize_countries([" us ", "FR", "us", "invalid", "12"]) == ["FR", "US"]
+    assert crud._make_discover_key(2020, ["драма"], countries_list=["US", "FR"]) == (
+        "filter:2020:драма::FR,US"
+    )
 
 
 def test_schemas_validation():
@@ -123,14 +127,20 @@ def test_schemas_validation():
     with pytest.raises(ValidationError):
         schemas.RoomCreateRequest(username="Alex", pin="12ab")
 
-    flt = schemas.UserFiltersUpdate(max_age=10, genres=["драма"], min_rating=7.5)
+    flt = schemas.UserFiltersUpdate(
+        max_age=10,
+        genres=["драма"],
+        min_rating=7.5,
+        countries=["US", "FR"],
+    )
     assert flt.min_rating == 7.5
+    assert flt.countries == ["US", "FR"]
 
     with pytest.raises(ValidationError):
         schemas.UserFiltersUpdate(min_rating=11.0)
 
 
-def test_tmdb_discover_includes_min_rating(monkeypatch):
+def test_tmdb_discover_includes_min_rating_and_origin_countries(monkeypatch):
     captured = {}
 
     async def fake_fetch(endpoint, params):
@@ -146,6 +156,7 @@ def test_tmdb_discover_includes_min_rating(monkeypatch):
             genre_ids=[28, 35],
             genre_mode="and",
             min_rating=7.0,
+            origin_countries=["FR", "US"],
         )
     )
     assert captured["endpoint"] == "/discover/movie"
@@ -153,3 +164,29 @@ def test_tmdb_discover_includes_min_rating(monkeypatch):
     assert captured["params"]["with_genres"] == "28,35"
     assert captured["params"]["vote_average.gte"] == 7.0
     assert captured["params"]["vote_count.gte"] == 50
+    assert captured["params"]["with_origin_country"] == "FR|US"
+
+
+def test_tmdb_fetch_movie_countries(monkeypatch):
+    async def fake_origin(_endpoint, _params):
+        return {"origin_country": ["fr", "us", "FR"]}
+
+    monkeypatch.setattr(tmdb, "_fetch_from_tmdb", fake_origin)
+    assert asyncio.run(tmdb.fetch_movie_countries(101)) == ["FR", "US"]
+
+    async def fake_prod(_endpoint, _params):
+        return {
+            "production_countries": [
+                {"iso_3166_1": "GB", "name": "United Kingdom"},
+                {"iso_3166_1": "US", "name": "United States"},
+            ]
+        }
+
+    monkeypatch.setattr(tmdb, "_fetch_from_tmdb", fake_prod)
+    assert asyncio.run(tmdb.fetch_movie_countries(102)) == ["GB", "US"]
+
+    async def fake_empty(_endpoint, _params):
+        return {}
+
+    monkeypatch.setattr(tmdb, "_fetch_from_tmdb", fake_empty)
+    assert asyncio.run(tmdb.fetch_movie_countries(103)) is None

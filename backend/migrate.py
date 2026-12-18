@@ -20,9 +20,11 @@ def run_migrations() -> None:
         # Идемпотентное обновление существующих томов PostgreSQL
         conn.execute(text("ALTER TABLE movies ADD COLUMN IF NOT EXISTS description TEXT;"))
         conn.execute(text("ALTER TABLE movies ADD COLUMN IF NOT EXISTS tmdb_id INTEGER;"))
+        conn.execute(text("ALTER TABLE movies ADD COLUMN IF NOT EXISTS countries VARCHAR[];"))
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS filter_max_age INTEGER;"))
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS filter_genres VARCHAR[];"))
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS filter_min_rating DOUBLE PRECISION;"))
+        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS filter_countries VARCHAR[];"))
         conn.execute(
             text(
                 """

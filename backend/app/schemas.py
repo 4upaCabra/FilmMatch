@@ -41,6 +41,7 @@ class MovieBase(BaseModel):
     title: str
     year: Optional[int] = None
     genres: Optional[List[str]] = None
+    countries: Optional[List[str]] = None
     tags: Optional[List[str]] = None
     rating: Optional[float] = None
     poster_url: Optional[str] = None
@@ -80,24 +81,28 @@ class UserFiltersUpdate(BaseModel):
     max_age: Optional[int] = Field(default=None, ge=1, le=40)
     genres: List[str] = Field(default_factory=list)
     min_rating: Optional[float] = Field(default=None, ge=0.0, le=10.0)
+    countries: List[str] = Field(default_factory=list)
 
 
 class FilterValues(BaseModel):
     max_age: Optional[int] = None
     genres: List[str] = Field(default_factory=list)
     min_rating: Optional[float] = None
+    countries: List[str] = Field(default_factory=list)
 
 
 class EffectiveFilterValues(BaseModel):
     max_age: int
     genres: List[str] = Field(default_factory=list)
     min_rating: Optional[float] = None
+    countries: List[str] = Field(default_factory=list)
 
 
 class FiltersStateResponse(BaseModel):
     my: FilterValues
     effective: EffectiveFilterValues
     partner_genres: List[str] = Field(default_factory=list)
+    partner_countries: List[str] = Field(default_factory=list)
     participants: int = 1
 
 
