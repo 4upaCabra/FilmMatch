@@ -4,8 +4,9 @@
 
 **Совместный выбор фильмов**
 
-Веб-приложение для парного выбора фильмов: оценивайте фильмы (лайк или дизлайк), получайте матчи и смотрите вместе.
+Веб-приложение для парного выбора фильмов: оценивайте фильмы свайпами или клавишами, настраивайте общие фильтры, смотрите список совпадений и выбирайте кино вместе.
 
+[![CI](https://github.com/4upaCabra/FilmMatch/actions/workflows/ci.yml/badge.svg)](https://github.com/4upaCabra/FilmMatch/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.11-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![React](https://img.shields.io/badge/React-18-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
@@ -30,8 +31,11 @@
 # Создайте .env и укажите JWT_SECRET (>= 32 символов) и ключ TMDB
 cp .env.example .env
 
-# Запуск через скрипт (рекомендуется)
+# Запуск в production-режиме (рекомендуется)
 ./start.sh
+
+# Запуск для разработки с hot-reload бэкенда
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 
 # Остановка
 docker compose down
@@ -49,22 +53,53 @@ docker compose down -v
 
 | Компонент | Технологии |
 |:----------|:-----------|
-| **Frontend** | React 18, Vite, TailwindCSS |
-| **Backend** | Python 3.11, FastAPI, SQLAlchemy, JWT |
+| **Frontend** | React 18, Vite, TailwindCSS, Lucide Icons, ESLint |
+| **Backend** | Python 3.11, FastAPI, SQLAlchemy, PyJWT, pytest |
 | **База данных** | PostgreSQL 15 |
-| **API** | TMDB (постеры, описания) |
-| **Контейнеризация** | Docker, Docker Compose |
+| **API** | TMDB (постеры, описания, рейтинги, жанры) |
+| **Инфраструктура** | Docker, Docker Compose (prod/dev), Nginx (gzip, кэш ассетов), GitHub Actions CI |
 
 ## 📦 Структура проекта
 
 ```
 FilmMatch/
-├── backend/           # FastAPI API и скрипт миграций migrate.py
-├── frontend/          # React + Vite интерфейс и конфигурация Nginx
-├── docker-compose.yml
-├── .env               # Переменные окружения (не в git)
-├── .env.example       # Шаблон переменных
-└── start.sh           # Скрипт запуска
+├── .github/workflows/
+│   └── ci.yml                 # Автоматические проверки backend (pytest) и frontend (lint + build)
+├── backend/
+│   ├── app/
+│   │   ├── auth.py            # JWT и хэширование ПИН-кодов (PBKDF2-HMAC-SHA256)
+│   │   ├── crud.py            # Бизнес-логика: комнаты, подбор, фильтры, матчи, Undo
+│   │   ├── database.py        # Подключение к PostgreSQL
+│   │   ├── main.py            # FastAPI эндпоинты и lifespan
+│   │   ├── models.py          # SQLAlchemy модели (Room, User, Movie, Swipe, DiscoverState)
+│   │   ├── rate_limit.py      # Скользящее окно rate-limit и проверка прокси X-Real-IP
+│   │   ├── schemas.py         # Pydantic схемы запросов и ответов
+│   │   └── tmdb.py            # Асинхронный клиент TMDB API
+│   ├── tests/
+│   │   ├── conftest.py        # Фикстуры pytest и PostgreSQL
+│   │   ├── test_unit.py       # Юнит-тесты (без БД)
+│   │   └── test_api.py        # Интеграционные тесты API с PostgreSQL
+│   ├── Dockerfile             # Production-образ (непривилегированный appuser)
+│   ├── migrate.py             # Идемпотентные миграции схемы БД
+│   ├── requirements.txt
+│   └── requirements-dev.txt
+├── frontend/
+│   ├── src/
+│   │   ├── api/client.js      # Axios-клиент с JWT и обработкой 401
+│   │   ├── components/
+│   │   │   ├── LoginScreen.jsx    # Создание/вход по ПИН-коду и автоподхват #pin=...
+│   │   │   ├── SwipeScreen.jsx    # Вкладки «Подбор» / «Матчи», синхронизация /room/state, клавиатура
+│   │   │   ├── MovieCard.jsx      # Карточка с drag-свайпами, Undo, описанием и ссылками TMDB/КП
+│   │   │   ├── MatchesView.jsx    # Список всех совпадений комнаты
+│   │   │   └── FiltersPanel.jsx   # Свежесть, минимальный рейтинг и совместные жанры
+│   │   └── App.jsx
+│   ├── .eslintrc.cjs          # Конфигурация ESLint
+│   ├── Dockerfile             # Multi-stage сборка (Node 22 + Nginx Alpine)
+│   └── nginx.conf             # Прокси /api/, gzip, кэширование ассетов и security-заголовки
+├── docker-compose.yml         # Production-конфигурация (healthchecks, без --reload)
+├── docker-compose.dev.yml     # Override для разработки (bind-mount и --reload)
+├── .env.example               # Шаблон переменных окружения
+└── start.sh                   # Скрипт запуска
 ```
 
 ## 🔑 Переменные окружения
@@ -106,19 +141,38 @@ FRONTEND_URL=http://localhost:3000
 |:-----:|:---------|:---------|
 | `GET` | `/health` | Проверка доступности API |
 | `POST` | `/rooms` | Создать комнату с ПИН-кодом и получить JWT токен |
-| `POST` | `/rooms/join` | Войти в комнату по ПИН-коду |
-| `GET` | `/room/state` | Получить матчи, фильтры и участников комнаты за один запрос |
-| `GET` | `/movies/next` | Следующий фильм для оценки |
+| `POST` | `/rooms/join` | Войти в комнату по ПИН-коду (или восстановить сессию по имени) |
+| `GET` | `/room/state` | Получить матчи, фильтры и активных участников комнаты за один запрос |
+| `GET` | `/movies/next` | Следующий фильм с учётом фильтров комнаты (`max_age`, `genre`, `min_rating`) |
 | `POST` | `/swipe` | Оценка фильма — лайк/дизлайк (возвращает `is_match`) |
 | `DELETE` | `/swipes/last` | Отменить последнюю оценку (Undo) и вернуть фильм |
 | `GET` | `/matches` | Список совпадений (матчей) текущего пользователя в комнате |
 | `GET` | `/filters` | Получить свои и объединённые фильтры комнаты |
-| `PUT` | `/users/me/filters` | Сохранить фильтры текущего пользователя |
-| `POST` | `/movies/discover` | Загрузить фильмы из TMDB |
+| `PUT` | `/users/me/filters` | Сохранить фильтры пользователя (`max_age` по умолчанию 5 лет, `genres`, `min_rating`) |
+| `POST` | `/movies/discover` | Дозагрузить фильмы из TMDB с учётом `max_age`, `genre` и `min_rating` |
 | `GET` | `/users/active` | Список активных пользователей в комнате |
 | `DELETE` | `/users/me` | Удалить текущего пользователя (и пустую комнату) |
 | `DELETE` | `/users/{user_id}` | Удалить свою учётную запись |
 | `DELETE` | `/users/me/swipes` | Очистить историю оценок текущего пользователя |
+
+## 🧪 Тестирование и CI
+
+В репозитории настроен **GitHub Actions CI** ([ci.yml](.github/workflows/ci.yml)), который автоматически проверяет каждый push и pull request в `main`:
+- **Backend**: миграция схемы на `postgres:15-alpine` и полный прогон `pytest`.
+- **Frontend**: `npm run lint` (`--max-warnings 0`) и production-сборка `npm run build`.
+
+Локальные команды:
+
+```bash
+# Юнит-тесты бэкенда (без БД)
+pytest backend/tests/test_unit.py -v
+
+# Полный прогон тестов бэкенда с PostgreSQL
+RUN_DB_TESTS=1 pytest backend/tests -v
+
+# Линтер и сборка фронтенда
+cd frontend && npm run lint && npm run build
+```
 
 ## 🧹 Полезные команды
 
@@ -131,33 +185,32 @@ FRONTEND_URL=http://localhost:3000
 | `docker compose logs -f backend` | Логи backend |
 | `docker compose logs -f frontend` | Логи frontend |
 | `curl http://localhost:8001/health` | Проверка API |
-| `pytest backend/tests/test_unit.py -v` | Юнит-тесты бэкенда (без БД) |
-| `RUN_DB_TESTS=1 pytest backend/tests -v` | Полный прогон тестов бэкенда с PostgreSQL |
 
 ## ✨ Особенности
 
 | Функция | Описание |
 |---------|----------|
-| 🔐 **Комнаты с ПИН-кодом и JWT** | Вход по ПИН-коду или ссылке-приглашению (`#pin=...`), изоляция участников |
-| 💕 **Матчинг и список совпадений** | Уведомления о взаимном лайке и отдельная вкладка «Матчи» со счётчиком |
-| 👆 **Удобные свайпы и Undo** | Жесты перетаскивания, клавиши `←`/`→`, отмена последнего свайпа, ссылки на TMDB и Кинопоиск |
-| 🎭 **Совместные фильтры** | Минимум по свежести, максимум по рейтингу (`6+`/`7+`/`8+`), приоритет пересечения жанров и лайков партнёра |
-| ⚡ **Ленивая загрузка** | Автоподгрузка фильмов из TMDB с учётом фильтров и пагинации |
-| 👥 **Управление сессией** | Список участников комнаты, очистка оценок и автоудаление пустых комнат |
+| 🔐 **Комнаты с ПИН-кодом и приглашениями** | Вход по ПИН-коду, ссылка-приглашение (`#pin=...`), повторный вход под тем же именем для восстановления сессии |
+| 💕 **Матчи и вкладка «Матчи»** | Вкладка «Матчи» со счётчиком и полным списком совпадений + мгновенный попап при взаимном лайке |
+| 👆 **Свайпы, клавиатура и Undo** | Жесты перетаскивания, клавиши `←`/`→`, кнопка Undo (отмена последнего свайпа), раскрытие полного описания и ссылки на TMDB / Кинопоиск |
+| 🎭 **Совместные фильтры** | Свежесть по минимуму (дефолт 5 лет), минимальный рейтинг по максимуму (`Любой / 6+ / 7+ / 8+`), приоритет пересечения жанров и лайков партнёра, кнопка сброса фильтров |
+| 🔄 **Единая синхронизация комнаты** | Обновление матчей, фильтров и списка активных участников одним запросом `GET /room/state` |
+| ⚡ **Ленивая загрузка из TMDB** | Автоподгрузка фильмов в фоне с учётом текущих фильтров, рейтинга и комбинаций жанров |
+| 👥 **Управление сессией** | Полоса участников комнаты, очистка своих оценок, выход и автоудаление пустых комнат |
 
 ## 🔒 Безопасность
 
-- ✅ Секреты вынесены в `.env` (не в репозитории)
-- ✅ Обязательный `JWT_SECRET` (минимум 32 символа) и проверка JWT на всех приватных эндпоинтах
-- ✅ ПИН-коды комнат хэшируются (`PBKDF2-HMAC-SHA256`) с защитой от перебора (`429`)
-- ✅ Порты БД (`5432`) и API (`8001`) привязаны только к `127.0.0.1`
-- ✅ CORS ограничен до `FRONTEND_URL`
-- ✅ SSL проверка для TMDB API
+- ✅ Секреты вынесены в `.env` (не в репозитории), обязательный `JWT_SECRET` (минимум 32 символа) и проверка JWT на всех приватных эндпоинтах
+- ✅ ПИН-коды комнат хэшируются (`PBKDF2-HMAC-SHA256`), а rate-limit (`429`) защищает оба эндпоинта `POST /rooms` и `POST /rooms/join` от перебора и проверки занятости ПИН-кода; отдельный лимит установлен на `POST /movies/discover`
+- ✅ Заголовок `X-Real-IP` принимается только от приватных/loopback прокси (защита от спуфинга IP)
+- ✅ ПИН-код в ссылке-приглашении передаётся через URL-фрагмент (`#pin=...`, не попадает в серверные логи) и хранится в браузере только в `sessionStorage`
+- ✅ Backend-контейнер запускается от непривилегированного пользователя (`appuser`)
+- ✅ Порты БД (`5432`) и API (`8001`) привязаны только к `127.0.0.1`, CORS ограничен до `FRONTEND_URL`
+- ✅ В Nginx настроены security-заголовки (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`), gzip и кэширование статики
 
 ---
 
 <div align="center">
-
 
 [Начать использование](#-быстрый-старт) • [TMDB API](https://www.themoviedb.org/documentation/api)
 
